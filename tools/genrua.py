@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Cena da rua (MMC5): cruzamento com 4 predios.  1 celula = 3.5 m = 1 faixa; posicoes em 8.8.
+"""Cidade do NES City Drive (MMC5).  1 celula = 3.5 m = 1 faixa; posicoes em 8.8.
 Sem espelho: 30 linhas de tiles.  Metade de cima e de baixo usam livros de 16384 tiles separados.
 Parede: tile = par (codigo V: linhas horizontais, codigo U: linhas verticais).
-Chao: par (codigo da coordenada x, codigo da coordenada y); o desenho e' funcao de (zona x, zona y)."""
-import math, os, sys, time
+Chao: linhas de tiles 4 a 14 por retas exatas (linhas.py); 0 a 3, perto do horizonte, por par de codigos (x, y).
+Os codigos e os tiles sao treinados contra o render exato do PC (exato.py)."""
+import math, multiprocessing, os, sys, time
 import numpy as np
 from vqlib import nearest, vq
 import carro, fundo, objetos
@@ -31,55 +32,61 @@ def semfaixa(P): return ~(P == 2).any((1, 2))
 START, CAR = (16.0, 22.4, 192), (17.02, 20.6, 192)         # personagem (camera DIST celulas atras) e carro estacionado
 OFF = np.round(np.cos(np.arange(256)*math.pi/128)*carro.DIST*256).astype(int)
 A256 = np.arange(256); XC = np.arange(8)-3.5
-HMN = 3.0; LSTEP = math.log(500/HMN)/255; hL = lambda L: HMN*np.exp(np.asarray(L, float)*LSTEP)
-SMAG = [0, .1, .22, .36, .54, .76, 1.05, 1.42, 1.9, 2.6, 3.6, 5.2]      # inclinacao das linhas a 120 px do horizonte
-SETS = [0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3]; NSET = 8
-NVL, NVU, NU, NCUT, ND = 64, 96, 128, 14, 32
-GROUPS = [0, 0, 1, 1, 2, 2, 3, 3, 3, 4, 4, 5, 5, 5, 5]; NG = 6; NCLASS, NCODE = 21, [96, 128]
+HMN = 3.0; OIT = 34; LSTEP = math.log(2)/OIT; hL = lambda L: HMN*np.exp(np.asarray(L, float)*LSTEP)          # uma oitava = 34 passos inteiros
+# altura da base dos predios (metade de baixo): passo quase constante em pixels, onde a base aparece na tela
+HB = np.concatenate([2+np.arange(200)*.6, 122+np.arange(38)*.8, 152.4*np.exp(np.arange(1, 19)*math.log(500/152.4)/18)])
+SMAG = [0, .12, .3, .5, .75, 1.05, 1.42, 1.9, 2.55, 3.5, 4.9, 7.]      # inclinacao das linhas a 120 px do horizonte
+SV = np.array(SMAG+[-v for v in SMAG]); SETS = np.array([k//3 for k in range(24)]); NSET = 8
+NVL, NVU, NU, NCUT, ND, NUU = 64, 96, 128, 14, 32, 2; ULIST = np.array([k//6 for k in range(12)]*2)
+GROUPS = [0, 0, 1, 1]; NG = 2; NCLASS, NCODE = 21, [96, 128]
 # setor da camera: o eixo mais alinhado com ela usa a lista 0 de codigos (pagina da tabela de pares), o outro a lista 1 (indice na pagina)
 def sector(a): return (np.asarray(a)+32 >> 6) & 1
-NTLOW, NTFLOOR, NTUP = 9900, 4180, 16100         # baixo: paredes + chao <= 14080 (sobram 9 paginas: carro dirigido e copias dos outros)
+NTFLOOR = 4500; NTLOW, NTUP = 14080-NTFLOOR, 16100   # baixo: paredes + chao <= 14080 (sobram 9 paginas: carro dirigido e copias dos outros)
 DMIN, DMAX = .0012, .3
 _t, _a = np.meshgrid(np.arange(32), A256, indexing='ij'); _sc = (8*_t-124)/F
 RX = np.cos(_a*math.pi/128)-_sc*np.sin(_a*math.pi/128); _ar = np.maximum(abs(RX), 1e-6)
-DD = np.minimum(0x7fff, np.round(256/_ar)).astype(int); NEG = RX < 0
+WW = np.minimum(0x7fffff, np.round(65536/_ar)).astype(int); DD, DF = WW >> 8, WW & 255; NEG = RX < 0      # distancia por celula, 7.16
 RR = np.round(_ar*32768).astype(int)
 SL = abs(120*abs(np.sin(_a*math.pi/128))[..., None]/F/_ar[..., None]-np.array(SMAG)).argmin(2)
 LR = np.clip(np.round(-np.log(_ar)/LSTEP)+13, 0, 255).astype(int)
+for _q in (WW, DD, DF, RR, SL, LR): _q[:, 128:] = _q[:, :128]                       # |r| se repete a cada meia volta: meia tabela basta
 DVAL = DMIN*(DMAX/DMIN)**(np.arange(ND)/(ND-1))
 DTAB = np.clip(np.round(np.log(np.exp((np.arange(512)-13)*LSTEP)*HZ/hL(255)/F/DMIN)/math.log(DMAX/DMIN)*(ND-1)), 0, ND-1).astype(int)
-def _log(sh): return np.clip(np.round(np.log(HZ/np.maximum((np.arange(256)+.5)*2**sh/256, 1e-3)/HMN)/LSTEP), 0, 255).astype(int)
-LOGA, LOGB, LOGC = _log(1), _log(3), _log(5)
-def zlog(z): return int(LOGA[z >> 1] if z < 512 else LOGB[z >> 3] if z < 2048 else LOGC[min(z >> 5, 255)])
+# distancia z (8.8) = m * 2^k, m de 8 bits: altura = LOGZ[m] - 34k; altura da base = LOWH[k][m]
+_m = np.arange(256)+.35; LOGZ = np.clip(np.round(np.log(HZ/(_m/256)/HMN)/LSTEP), 0, 255).astype(int)
+LOWH = np.array([abs(np.log(HB)[None]-np.log(HZ/((np.arange(256)+(.35 if k == 0 else .5))*2**k/256))[:, None]).argmin(1) for k in range(6)])
+def norm(z): return next((int(z) >> k, k) for k in range(9) if int(z) >> k < 256)
+def zlog(z): m, k = norm(z); return max(0, int(LOGZ[m])-OIT*k)
 INVD = np.minimum(255, np.round(16/DVAL/256)).astype(int)                 # px*16 por 1/256 de celula
-CELLS = [int(v) for v in GRID.ravel()]
+CELLS = GRID.ravel()
+def colunas(P):
+    """as 32 colunas de cada camera (px, py, a), com as contas inteiras do 6502 -> dict de arrays [n, 32].  cut: 0 = inteira; 1-7 borda direita, 8-14 esquerda"""
+    P = np.asarray(P).reshape(-1, 3); px, py, a = (P[:, k:k+1] for k in range(3)); av = (a-64) & 255; tx = np.arange(32)[None]; dx, dy, nx, ny = DD[tx, a], DD[tx, av], NEG[tx, a], NEG[tx, av]
+    xl, yl = px & 255, py & 255; fx, fy = np.where(nx, xl, 255-xl), np.where(ny, yl, 255-yl); X, Y = (fx*(dx & 255) >> 8)+fx*(dx >> 8), (fy*(dy & 255) >> 8)+fy*(dy >> 8)
+    m = np.broadcast_to((py >> 8)*32+(px >> 8), X.shape).copy(); ax = np.zeros(X.shape, int); v = np.zeros(X.shape, int); on = np.ones(X.shape, bool)
+    while on.any():
+        h = on & (X < Y); g = on & ~h; m += np.where(h, np.where(nx, -1, 1), 0)+np.where(g, np.where(ny, -32, 32), 0); ax = np.where(on, np.where(h, 0, 1), ax); X = X+np.where(h, dx, 0); Y = Y+np.where(g, dy, 0); v = np.where(on, CELLS[m], v); on = v < 128
+    y = ax == 1; neg = np.where(y, ny, nx); cel = np.where(y, m >> 5, m & 31); cam = np.where(y, py, px); D = np.where(neg, cam-(cel+1)*256, cel*256-cam) & 0xffff; W = np.where(y, WW[tx, av], WW[tx, a]); H, M, K = W >> 16, W >> 8 & 255, W & 255; Dh, Dl = D >> 8, D & 255
+    z = ((Dh*H & 255) << 8)+Dh*M+(Dh*K >> 8)+Dl*H+(Dl*M >> 8)+1 & 0xffff; zh, zl = z >> 8, z & 255; R = np.where(y, RR[tx, a], RR[tx, av]); rn = np.where(y, nx, ny); Rl, Rh = R & 255, R >> 8
+    uf = ((zh*Rl)+(zl*Rh)+((zh*Rh & 255) << 8)+(zl*Rl >> 8) & 0xffff) >> 7 & 255; base = np.where(y, xl, yl); u = np.where(rn, base-uf, base+uf) & 255; u = np.where(np.where(y, ~ny, nx), u ^ 255, u)
+    k = np.zeros(z.shape, int); q = z.copy()
+    for _ in range(8): g = q > 255; q = np.where(g, q >> 1, q); k += g
+    q = np.where(k > 5, 255, q); k = np.minimum(k, 5); L = np.maximum(0, LOGZ[q]-OIT*k); i = np.where(y, av, a); sg = ~((i >= 128) ^ neg); s = SL[tx, i]+12*sg
+    c = dict(L=L, hl=LOWH[k, q], s=s, d=DTAB[255-L+LR[tx, i]], u=u, pal=np.where(y, v & 3, v >> 3 & 3), var=v >> 2 & 1, cut=np.zeros(z.shape, int), ceu=v == MISS, z=z)
+    o = {n: w.copy() for n, w in c.items()}                                 # borda do predio contra o ceu, com precisao de pixel
+    for side, dn in ((1, 1), (0, -1)):
+        for r, x in zip(*np.nonzero(~c['ceu'])):
+            n = x+dn
+            if not 0 <= n < 32 or not c['ceu'][r, n]: continue
+            k = (255-c['u'][r, x] if side else c['u'][r, x])*int(INVD[c['d'][r, x]]) >> 4      # px do centro da coluna ate' a borda
+            if k < 4: o['cut'][r, x] = k+4 if side else 7+4-k
+            elif k > 4:
+                for w in ('L', 'hl', 's', 'd', 'u', 'pal', 'var', 'z'): o[w][r, n] = c[w][r, x]
+                o['cut'][r, n] = min(k-4, 7) if side else 7+8-min(k-4, 7); o['ceu'][r, n] = False
+    return o
 def columns(px, py, a):
-    """por coluna: None (ceu) ou dict L, s, d, u, pal, var, cut (0 = inteira; 1-7 borda direita, 8-14 esquerda).  Igual ao 6502."""
-    out = []; av = (a-64) & 255; xl, yl = px & 255, py & 255; m0 = (py >> 8)*32+(px >> 8)
-    for tx in range(32):
-        dx, dy, nx, ny = int(DD[tx, a]), int(DD[tx, av]), bool(NEG[tx, a]), bool(NEG[tx, av]); fx, fy = xl if nx else 255-xl, yl if ny else 255-yl
-        sx, sy = (fx*(dx & 255) >> 8)+fx*(dx >> 8), (fy*(dy & 255) >> 8)+fy*(dy >> 8); m = m0
-        while True:
-            if sx < sy: m += -1 if nx else 1; z, ax = sx, 0; sx += dx
-            else: m += -32 if ny else 32; z, ax = sy, 1; sy += dy
-            v = CELLS[m]
-            if v & 128: break
-        if v == MISS: out.append(None); continue
-        zh, zl = z >> 8, z & 255; R = int(RR[tx, av if ax == 0 else a]); rn = ny if ax == 0 else nx
-        low = ((zh*(R & 255))+(zl*(R >> 8))+((zh*(R >> 8) & 255) << 8)) & 0xffff
-        uf = (low >> 7) & 255; base = yl if ax == 0 else xl; u = (base-uf if rn else base+uf) & 255
-        if (nx if ax == 0 else not ny): u ^= 255
-        L = zlog(z); i = a if ax == 0 else av; neg = not ((i >= 128) ^ (nx if ax == 0 else ny))
-        out.append(dict(L=L, s=int(SL[tx, i])+(12 if neg else 0), d=int(DTAB[255-L+int(LR[tx, i])]), u=u, pal=v >> 3 & 3 if ax == 0 else v & 3, var=v >> 2 & 1, cut=0))
-    res = list(out)                                     # borda do predio contra o ceu, com precisao de pixel
-    for x, c in enumerate(out):
-        if c is None: continue
-        for side, n, du in ((1, x+1, 255-c['u']), (0, x-1, c['u'])):
-            if not 0 <= n < 32 or out[n] is not None: continue
-            k = du*int(INVD[c['d']]) >> 4                # px do centro da coluna ate' a borda
-            if k < 4: res[x] = dict(c, cut=(k+4 if side else 7+4-k))
-            elif k > 4: res[n] = dict(c, cut=(min(k-4, 7) if side else 7+8-min(k-4, 7)))
-    return res
+    """por coluna: None (ceu) ou dict"""
+    c = colunas([(px, py, a)]); return [None if c['ceu'][0, x] else {k: int(v[0, x]) for k, v in c.items()} for x in range(32)]
 # ------------------------------------------------------------------- texturas ------
 # alturas em metros a partir do olho (1.65 m), em unidades do olho
 E = carro.EYE; VIT0, VIT1, SIGN1 = (E-.5)/E, (2.7-E)/E, (3.35-E)/E; W0, PITCH, WA, WB = (3.9-E)/E, 3.0/E, .75/E, 2.25/E
@@ -89,21 +96,25 @@ def courses(w, h, e, var, k):
     """parede lisa (0) -> 10/11 fiadas alternadas (tracos), 12 friso.  var 0 tijolo, 1 placas com frisos"""
     per = np.where(var == 0, CRS, 2.4*CRS); q = w/per; f = q-np.floor(q); line = (f < np.maximum(.03/per, 1.05*e/per)) & (h > np.where(var == 0, CRSMIN, 11)); 
     return np.where((k == 0) & line, np.where(var == 0, 10+(np.floor(q) % 2).astype(int), 12), k)
-def vlow(L, s, t):
+def vlow(L, s, t, cont=False):
     """0 parede, 1 janela, 2 janela parte de cima, 3 peitoril, 4 linha escura, 5 faixa clara, 6 vitrine, 7 chao, 8 ceu, 9 moldura da vitrine, 10-12 tijolo, 13 mercadoria, 14 toldo, 15 cornija"""
-    L, s, t = (np.asarray(v).reshape(-1, 1, 1) for v in (L, s, t)); h = hL(L); T = np.array(SMAG)[s % 12]*np.where(s >= 12, -1, 1)/120
+    L, s, t = (np.asarray(v).reshape(-1, 1, 1) for v in (L, s, t)); h = hL(L); T = s/120 if cont else np.array(SMAG)[s % 12]*np.where(s >= 12, -1, 1)/120
     r = 8*t+np.arange(8)[None, :, None]+.5; w = r/np.maximum(h*(1+T*XC[None, None, :]), .5); e = .5/h
     k = np.where(w < VIT0, 6, 0); k = np.where((w > .36) & (w < VIT0), 13, k); k = np.where(abs(w-VIT0) < np.maximum(.045, e), 9, k); k = courses(w, h, e, 0*s, k); k = np.where((w > 1-np.maximum(.05, 1.2*e)), 4, k); return np.where(w >= 1, 7, k).astype(np.uint8)
-def vup(L, s, t, var):
-    L, s, t, var = (np.asarray(v).reshape(-1, 1, 1) for v in (L, s, t, var)); h = hL(L); T = np.array(SMAG)[s % 12]*np.where(s >= 12, -1, 1)/120
+def vup(L, s, t, var, cont=False):
+    L, s, t, var = (np.asarray(v).reshape(-1, 1, 1) for v in (L, s, t, var)); h = hL(L); T = s/120 if cont else np.array(SMAG)[s % 12]*np.where(s >= 12, -1, 1)/120
     r = 8*t+7-np.arange(8)[None, :, None]+.5; w = r/np.maximum(h*(1+T*XC[None, None, :]), .5); e = .5/h; top = np.array(TOP)[var]
     f = (w-W0) % PITCH; k = np.where((f > WA) & (f < WB), np.where(f > WA+.55*(WB-WA), 2, 1), 0); k = np.where((f <= WA) & (f > WA-np.maximum(.09, 1.1*e)), 3, k)
     k = np.where((w < W0) | (w > top-.75/E), 0, k); k = courses(w, h, e, var, k)
     k = np.where(w < SIGN1, 14, k); k = np.where(abs(w-SIGN1) < np.maximum(.03, e), 4, k); k = np.where(w < VIT1, 6, k); k = np.where(abs(w-VIT1) < np.maximum(.03, e), 4, k)
     c = np.maximum(.22, 1.5*e); k = np.where(w > top-2*c, 15, k); k = np.where(w > top-c, 5, k); return np.where(w > top, 8, k).astype(np.uint8)
-def umask(d, u):
+def umaskp(dd, u):
+    """uma coluna de pixels por entrada: compressao dd e posicao u (0-1) exatas"""
+    return umask(None, None, np.asarray(dd, float).reshape(-1, 1), np.asarray(u, float).reshape(-1, 1))
+def umask(d, u, dd=None, q=None):
     """[n][3][x]: linha das janelas / da vitrine / bits (1 junta A, 2 junta B, 4 listra).  0 parede, 1 moldura, 2 vidro, 3 vidro com persiana, 4 quina"""
-    dd = DVAL[np.asarray(d)].reshape(-1, 1); q = (np.asarray(u).reshape(-1, 1)+.5)/256+XC[None, :]*dd; q = q-np.floor(q); hw = np.maximum(.012, .5*dd)
+    if dd is None: dd = DVAL[np.asarray(d)].reshape(-1, 1); q = (np.asarray(u).reshape(-1, 1)+.5)/256+XC[None, :]*dd
+    q = q-np.floor(q); hw = np.maximum(.012, .5*dd)
     p = q*2 % 1; n = q >= .5; k = np.where((p > .22) & (p < .78), np.where(n, 3, 2), 0); k = np.where((abs(p-.5) < 2*np.maximum(.012, .45*dd)) & (dd < .06), 1, k)
     edge = (q < hw) | (q > 1-hw); k = np.where(edge, 4, k)
     v = np.where((q > .08) & (q < .92), 2, 0); v = np.where((abs(q-.36) < hw) | (abs(q-.64) < hw) | (abs(q-.08) < hw) | (abs(q-.92) < hw), 1, v); v = np.where(edge, 4, v)
@@ -130,27 +141,22 @@ def fcompose(a, b):
     ca, cb = a & 7, b & 7; ra, rb = ca >= 3, cb >= 3; k = np.where(ra | rb, 3, 4).astype(np.uint8)
     for r, o, s, w in ((ra & ~rb, a, b, ca), (rb & ~ra, b, a, cb)): k[r & (s & 8 > 0) & (w == 4)] = 2
     return k
-EMB = np.array([[.95, 1.0, 0], [0, 0, 0], [.45, 0, 1], [.24, 0, 0], [.85, 0, 0]], np.float32)      # brilho, ceu, cor
 def blur(z):
     p = np.pad(z, ((0, 0), (1, 1), (1, 1)), 'edge'); p = (p[:, :-2]+2*p[:, 1:-1]+p[:, 2:])/4; return (p[:, :, :-2]+2*p[:, :, 1:-1]+p[:, :, 2:])/4
-def tfeat(sky):
-    def f(P):
-        P = P.reshape(-1, 8, 8); n = len(P); z = EMB[P]; l = [blur(z[..., 0]).reshape(n, -1), .45*z[..., 0].reshape(n, -1), .5*blur(z[..., 2]).reshape(n, -1)]; return np.concatenate(l+([.6*z[..., 1].reshape(n, -1)] if sky else []), 1).astype(np.float32)
-    return f
+# brilho, ceu e cor de cada tom; cru (posicao exata das linhas) e borrado (parecido para o olho)
+EMB = np.array([[.95, 1.0, 0], [0, 0, 0], [.45, 0, 1], [.24, 0, 0], [.85, 0, 0]], np.float32)
+def feat(P, cru=.6):
+    z = EMB[np.asarray(P).reshape(-1, 8, 8)]; n = len(z); return np.concatenate([blur(z[..., 0]).reshape(n, -1), cru*z[..., 0].reshape(n, -1), .5*blur(z[..., 2]).reshape(n, -1), .5*cru*z[..., 2].reshape(n, -1), .6*z[..., 1].reshape(n, -1)], 1).astype(np.float32)
 LUTV = np.array([[.5, 0, 0], [.2, 1, 0], [.35, 1, 0], [.85, 0, .3], [.1, 0, 0], [.9, 0, .3], [.2, 0, 1], [.9, -1, -1], [1, -1, 1], [.85, 0, .8], [.3, 0, 0], [.3, 0, 0], [.15, 0, 0], [.3, 0, 1], [.7, 0, .5], [.7, 0, .3]], np.float32)
 def vfeat(M): M = M.reshape(-1, 8, 8); z = LUTV[M]; n = len(M); return np.concatenate([blur(z[..., i]).reshape(n, -1) for i in range(3)]+[.4*z[..., 0].reshape(n, -1), .22*((M == 10)-1.*(M == 11)).reshape(n, -1), .3*((M == 14)*1.-(M == 15)).reshape(n, -1)], 1).astype(np.float32)
 LUTU = np.array([.5, .9, .1, .25, .15], np.float32)
 def ufeat(M): M = M.reshape(-1, 3, 8); return np.concatenate([LUTU[M[:, :2]].reshape(len(M), -1)]+[g*(M[:, 2] & b > 0) for b, g in ((1, .22), (2, .22), (4, .3))], 1).astype(np.float32)
-def ffeat(M):
-    M = M.reshape(-1, 8, 8); c = M & 7; n = len(M); road = (c >= 3)*1.; bit = lambda b: (M & b > 0)*1.
-    ax = (c == 4)*1.; m = [(1.3*road, 1), (1.1*ax, 1), (bit(8)*.3, 1), (.9*road, 0), (.9*ax, 0)]
-    return np.concatenate([(blur(z) if b else z).reshape(n, -1) for z, b in m], 1).astype(np.float32)
 def frow(t): return 8*t+(4.0 if t else 5.5)            # 1a linha: 5.5 para o passo DP caber em 16 bits com sinal
 def fgeom(t, tx, a):
     rc, sc = frow(t), 8*tx-124.0; ru, du = -np.sin(a*math.pi/128), np.cos(a*math.pi/128); p = EYE/rc*(F*du+sc*ru); return p, EYE/rc*ru, -p/rc
-_rows = np.arange(15)[:, None]
-P0 = np.round(EYE/np.array([frow(t) for t in range(15)])[:, None]*(F*np.cos(A256*math.pi/128)-124*-np.sin(A256*math.pi/128))*32768).astype(int)       # [linha][ang], 1/32768 celula
-DP = np.round(EYE/np.array([frow(t) for t in range(15)])[:, None]*8*-np.sin(A256*math.pi/128)*32768).astype(int)
+_rows = np.arange(4)[:, None]; _fr = np.array([frow(t) for t in range(4)])[:, None]
+P0 = np.round(EYE/_fr*(F*np.cos(A256*math.pi/128)-124*-np.sin(A256*math.pi/128))*32768).astype(int)       # [linha][ang], 1/32768 celula
+DP = np.round(EYE/_fr*8*-np.sin(A256*math.pi/128)*32768).astype(int)
 assert abs(DP).max() < 32768, abs(DP).max()
 def poses(n, seed=5):
     g = np.random.default_rng(seed); out = []
@@ -159,65 +165,40 @@ def poses(n, seed=5):
         if g.random() < .6: x, y = [(x, g.choice([6, 16, 26])+g.uniform(-1.6, 1.6)), (g.choice([6, 16, 26])+g.uniform(-1.6, 1.6), y)][g.integers(2)]
         if not SOLID[[int(y-r), int(y-r), int(y+r), int(y+r)], [int(x-r), int(x+r), int(x-r), int(x+r)]].any(): out.append((int(x*256), int(y*256), int(g.integers(256))))
     return out
-def build(cache):
-    if os.path.exists(cache): return dict(np.load(cache))
-    t0 = time.time(); say = lambda *a: print(*a, f'{time.time()-t0:.0f}s', flush=True); ps = poses(2600); cols = [columns(*p) for p in ps]
-    C = np.array([(c['L'] >> 1, c['s'], c['d'], c['u'], c['var']) for r in cols for c in r if c and not c['cut']]); say('poses', len(C)); Lc, S, D, U, VA = C.T
-    hist = np.zeros((24, 128)); np.add.at(hist, (S, Lc), 1); hist = sum(np.roll(hist, k, 1) for k in range(-2, 3))/5+.03
-    sets = np.array([SETS[s % 12]+(4 if s >= 12 else 0) for s in range(24)]); rows = np.arange(15)
-    vl = np.zeros((24, 128, 16), int); vu = np.zeros((2, 24, 128, 16), int); bl = np.zeros((NSET, NVL, 8, 8), np.uint8); bu = np.zeros((NSET, NVU, 8, 8), np.uint8)
-    for q in range(NSET):
-        sl = np.nonzero(sets == q)[0]; SS, LL, TT = [m.ravel() for m in np.meshgrid(sl, np.arange(128), rows, indexing='ij')]
-        M = vlow(2*LL+1, SS, TT); ok = (M != 7).any((1, 2)); rep, r = vq(M[ok].reshape(ok.sum(), -1), vfeat, hist[SS[ok], LL[ok]], NVL, 25); bl[q, :len(rep)] = rep.reshape(-1, 8, 8); vl[SS[ok], LL[ok], TT[ok]] = r; np.add.at(vl, (SS[ok], LL[ok], 15), 1)
-        VV, SS, LL, TT = [m.ravel() for m in np.meshgrid(np.arange(2), sl, np.arange(128), rows, indexing='ij')]
-        M = vup(2*LL+1, SS, TT, VV); ok = (M != 8).any((1, 2)); rep, r = vq(M[ok].reshape(ok.sum(), -1), vfeat, hist[SS[ok], LL[ok]], NVU, 25); bu[q, :len(rep)] = rep.reshape(-1, 8, 8); vu[VV[ok], SS[ok], LL[ok], TT[ok]] = r; np.add.at(vu, (VV[ok], SS[ok], LL[ok], 15), 1)
-    say('codigos V'); DDc, UU = [m.ravel() for m in np.meshgrid(np.arange(ND), A256, indexing='ij')]; M = umask(DDc, UU); hd = np.bincount(D, minlength=ND)+20.
-    ub, r = vq(M.reshape(len(M), -1), ufeat, hd[DDc], NU-NCUT, 30); ub = np.concatenate([np.pad(ub, ((0, NU-NCUT-len(ub)), (0, 0))).reshape(-1, 3, 8), CUTS]); ucode = r.reshape(ND, 256); uc = ucode[D, U]
-    o = dict(vl=vl, vu=vu, ucode=ucode, sets=sets)
-    def pairs(bk, nv, use, up, nt):
-        cnt = np.zeros((NSET, nv, NU)); use(cnt); cnt[:, :, NU-NCUT:] = cnt.sum(2, keepdims=True)*.004; cnt = cnt+.3*cnt.sum(2, keepdims=True)*cnt.sum((0, 1))/cnt.sum()+.01
-        q = np.argwhere(np.ones_like(cnt)); P = wcompose(bk[q[:, 0], q[:, 1]], ub[q[:, 2]], up); b, r = vq(P.reshape(len(P), -1), tfeat(True), cnt.ravel(), nt, 5); return b.reshape(-1, 8, 8), r.reshape(cnt.shape)
-    def ul(cnt):
-        for t in rows: ok = t < vl[S, Lc, 15]; np.add.at(cnt, (sets[S[ok]], vl[S[ok], Lc[ok], t], uc[ok]), 1)
-    def uu(cnt):
-        for t in rows: ok = t < vu[VA, S, Lc, 15]; np.add.at(cnt, (sets[S[ok]], vu[VA[ok], S[ok], Lc[ok], t], uc[ok]), 1)
-    o['wl'], o['pl'] = pairs(bl, NVL, ul, False, NTLOW); say('parede de baixo', len(o['wl'])); o['wu'], o['pu'] = pairs(bu, NVU, uu, True, NTUP); say('parede de cima', len(o['wu']))
-    cls = np.zeros((15, 32, 256), int); code = np.zeros((NG, 2, 3, NCLASS, 256), int); fb = np.zeros((NG, 2, max(NCODE), 8, 8), np.uint8); g = np.random.default_rng(3); KK = np.zeros((NG, 2, NCLASS, 2))
-    for gi in range(NG):
-        rw = [t for t in rows if GROUPS[t] == gi]
-        for h in range(2):
-            am = np.nonzero((sector(A256) == h) & (A256 % 2 == 0))[0]; tt, aa = np.meshgrid(np.arange(32), am, indexing='ij'); Q = [fgeom(t, tt, aa+.5) for t in rw]; X = np.concatenate([np.stack([x.ravel(), y.ravel()], 1) for _, x, y in Q]); sc = np.median(np.hypot(X[:, 0], X[:, 1])); Y = (np.arcsinh(X/sc)).astype(np.float32)
-            K = Y[g.choice(len(Y), NCLASS, False)]
-            for it in range(30):
-                r, _ = nearest(Y, K)
-                for j in range(NCLASS):
-                    if (r == j).any(): K[j] = Y[r == j].mean(0)
-            r, _ = nearest(Y, K); r3 = r.reshape(len(rw), 32, len(am)); K = np.sinh(K)*sc; KK[gi, h] = K; n = np.bincount(r, minlength=NCLASS)/len(r)
-            for i, t in enumerate(rw): cls[t][:, am] = cls[t][:, am+1] = r3[i]
-            ty, cl, ix = [m.ravel() for m in np.meshgrid(np.arange(3), np.arange(NCLASS), A256, indexing='ij')]; M = fmask(np.array([10, 14, 16])[ty]+(ix+.5)/128, K[cl, 0], K[cl, 1]); rd = (M & 7) >= 3; edge = rd.any((1, 2)) & ~rd.all((1, 2)) | ((M & 7) == 4).any((1, 2))
-            rep, r = vq(M.reshape(len(M), -1), ffeat, n[cl]*np.array([1, 1.5, 1.5])[ty]*np.where(edge, 3, 1), NCODE[h], 30); fb[gi, h, :len(rep)] = rep.reshape(-1, 8, 8); code[gi, h] = r.reshape(3, NCLASS, 256)
-    say('codigos do chao'); o.update(cls=cls, code=code, fb=fb, K=KK); cnt = np.zeros((NG, *NCODE))
-    for p, cc in zip(ps, cols):
-        A, B = floor_codes(o, *p); n = np.array([vl[c['s'], c['L'] >> 1, 15] if c else 0 for c in cc])
-        for t in rows: x = n <= t; np.add.at(cnt[GROUPS[t]], (A[t, x], B[t, x]), 1)
-    m = cnt.sum(2, keepdims=True)*cnt.sum(1, keepdims=True)/np.maximum(cnt.sum((1, 2), keepdims=True), 1); q = np.argwhere(np.ones_like(cnt)); P = fcompose(fb[q[:, 0], 0, q[:, 1]], fb[q[:, 0], 1, q[:, 2]])
-    o['tf'], r = vq(P.reshape(len(P), -1), tfeat(False), (cnt+.4*m+.01).ravel(), NTFLOOR, 5); o['tf'] = o['tf'].reshape(-1, 8, 8); o['pf'] = r.reshape(cnt.shape); say('chao', len(o['tf'])); np.savez_compressed(cache, **o); return o
+def poses_jogo(n, seed=5):
+    """metade ao acaso, metade como se joga: na rua, olhando quase ao longo dela"""
+    g = np.random.default_rng(seed); out = poses(n//2, seed)
+    while len(out) < n:
+        c = g.choice([6, 16, 26])+g.uniform(-.9, .9); t = g.uniform(1.6, 30.4); a = int(g.integers(4))*64+int(np.clip(g.normal(0, 12), -32, 32)); x, y = (t, c) if round(a/64) % 2 == 0 else (c, t); out.append((int(x*256), int(y*256), a & 255))
+    return out
+import linhas
 TYP = np.zeros(256, int); TYP[[2, 7, 12]] = 1; TYP[[3, 8, 13]] = 2          # par de celulas (14,15) e (16,17)
+from treinar import build
 def floor_codes(o, px, py, a):
-    """-> codigos da lista 0 (pagina) e da lista 1 (indice): x e y, ou y e x conforme o setor da camera"""
+    """linhas 0-3 -> codigos da lista 0 (pagina) e da lista 1 (indice): x e y, ou y e x conforme o setor da camera"""
     av = (a-64) & 255; res = []; x = np.arange(32); h = int(sector(a)); ax = ((px, a), (py, av))
     for l, (cam, i) in enumerate((ax[h], ax[1-h])):
         P = (P0[:, i, None]+DP[:, i, None]*x+(cam << 7)) & 0xffffff; res.append(o['code'][np.array(GROUPS)[:, None], l, TYP[P >> 16], o['cls'][:, :, i], P >> 8 & 255])
     return res
 FLAT = 0x3fff                                          # tile de ceu: os 2 bytes iguais
+def tile_chao(o, ch):
+    """chave de linhas.chao -> numero do tile de chao"""
+    if ch[0] == 'S': return 0
+    if ch[0] == 'R': return 1
+    if ch[0] == 1: return int(o['tb'][ch[1:]])
+    if ch[0] == 2: return int(o['tx'][ch[1:]])
+    q = int(o['tq'][ch[1], ch[2]]); return tile_chao(o, ch[3:]) if q < 0 else q
 def frame_tiles(o, px, py, a):
     """[30, 32] tile e paleta; linhas 0-14 do livro de cima, 15-29 do de baixo"""
-    tl = np.full((30, 32), FLAT); pl = np.full((30, 32), 3); book(o); pw, pf, pt = TP; A, B = floor_codes(o, px, py, a); tl[15:] = len(o['wl'])+o['pf'][np.array(GROUPS)[:, None], A, B]; pl[15:] = pf[tl[15:]-len(o['wl'])]
-    for x, c in enumerate(columns(px, py, a)):
+    tl = np.full((30, 32), FLAT); pl = np.full((30, 32), 3); book(o); pw, pf, pt = TP; nw = len(o['wl']); cs = columns(px, py, a); coln = np.array([o['vl'][c['s'], c['hl'], 15] if c else 0 for c in cs])
+    A, B = floor_codes(o, px, py, a); f = np.zeros((15, 32), int); f[:4] = o['pf'][np.array(GROUPS)[:, None], A, B]
+    for (t, x), ch in linhas.chao(px, py, a, coln).items(): f[t, x] = tile_chao(o, ch)
+    tl[15:] = nw+f; pl[15:] = pf[f]
+    for x, c in enumerate(cs):
         if c is None: continue
-        q = o['sets'][c['s']]; uc = NU-NCUT+c['cut']-1 if c['cut'] else o['ucode'][c['d'], c['u']]; v = o['vl'][c['s'], c['L'] >> 1]
+        q = SETS[c['s']]; cut = NU-NCUT+c['cut']-1 if c['cut'] else None; v = o['vl'][c['s'], c['hl']]; uc = o['ul'][c['d'], c['u']] if cut is None else cut
         for t in range(v[15]): tl[15+t, x] = o['pl'][q, v[t], uc]; pl[15+t, x] = c['pal'] | pw[tl[15+t, x]]
-        v = o['vu'][c['var'], c['s'], c['L'] >> 1]
+        v = o['vu'][c['var'], c['s'], c['L']]; uc = o['uu'][ULIST[c['s']], c['d'], c['u']] if cut is None else cut
         for t in range(v[15]): tl[14-t, x] = o['pu'][q, v[t], uc]; pl[14-t, x] = c['pal'] | pt[tl[14-t, x]]
     return tl, pl
 BOOK = []; TP = []
@@ -230,9 +211,9 @@ def render(o, px, py, a):
     tl, pl = frame_tiles(o, px, py, a); up, lo = book(o); g = np.concatenate([up[tl[:15]], lo[tl[15:]]]).transpose(0, 2, 1, 3).reshape(240, 256); return np.array(PAL)[pl.repeat(8, 0).repeat(8, 1)*4+g]
 
 # ============================ saida para o assembler ============================
-B = dict(B_VL=0, B_VU=6, B_PL=18, B_PU=34, B_FP=58, B_UN=76, B_CLS=80, B_CODE=88, B_DL=113, B_DH=114, B_RL=115, B_RH=116, B_SL=117, B_LR=118, B_U=119, B_P=120, B_X=123, B_CAR=124, B_MAN=125)
+B = dict(B_VL=0, B_VU=12, B_PL=36, B_PU=52, B_FP=76, B_UN=82, B_CLS=86, B_CODE=88, B_TB=96, B_TX=100, B_TQ=106, B_LN=110, B_DLF=111, B_DH=112, B_R=113, B_S=114, B_UL=115, B_UU=116, B_P=118, B_H=121, B_Y=122, B_X=123, B_CAR=124, B_MAN=125)
 def main(out):
-    o = build(f'{out}/vq.npz'); prg = np.zeros((123, 8192), np.uint8); up, lo = book(o); nw = len(o['wl'])
+    o = build(f'{out}/vq.npz'); prg = np.zeros((121, 8192), np.uint8); up, lo = book(o); nw = len(o['wl'])
     c = np.zeros((65536, 8, 8), np.uint8); c[:16384] = lo; c[16384:32768] = up; ct, cf, bt = carro.build(); base = (nw+len(o['tf'])+255)//256*256; assert base+len(bt) <= 16384 and len(bt) <= 256; c[base:base+len(bt)] = bt; ob = objetos.build(f'{out}/obj.pkl')
     ut, ub = fundo.build(ob, f'{out}/fundo.pkl'); und = base+256; assert und+ut[..., 0, 0].size <= 16384; c[und:und+ut[..., 0, 0].size] = ut.reshape(-1, 8, 8); prg[B['B_UN']:B['B_UN']+4] = ub
     # paginas de 1 KB: 512 vazia, 516-517 carro dirigido, 518... personagem; 768... carros (3 cores)
@@ -242,14 +223,25 @@ def main(out):
     for n, v in ((B['B_VL'], o['vl']), (B['B_VU'], o['vu'])): v = v.copy(); v[..., :15] |= 0x80; put(n, v)
     def pairs(t, ex):                                   # pagina = codigo A; [B] = tile, [128+B] = ExRAM
         pg = np.zeros((len(t), 256), int); n = t.shape[1]; pg[:, :n] = t & 255; pg[:, 128:128+n] = t >> 8 | (ex[t] if np.ndim(ex) else ex); return pg
+    def enche(a): a = np.asarray(a).astype(int).ravel(); return np.concatenate([a, np.zeros(-len(a) % 8192, int)])
     for q in range(NSET): put(B['B_PL']+2*q, pairs(o['pl'][q], TP[0]*64)); put(B['B_PU']+3*q, pairs(o['pu'][q], TP[2]*64))
+    EX = np.concatenate([np.zeros(nw, int), TP[1]*64])  # tile de chao: pagina | paleta
     for g in range(NG):
-        put(B['B_FP']+3*g, pairs(nw+o['pf'][g], np.concatenate([np.zeros(nw, int), TP[1]*64]))); k = np.zeros((2, 64, 256), int); k[:, :63] = o['code'][g].reshape(2, 63, 256) | 0x80; put(B['B_CODE']+4*g, k)
-    k = np.zeros((16, 32, 128), int); k[:15] = o['cls'][:, :, ::2]; put(B['B_CLS'], k.reshape(8, 2, 32, 128).transpose(0, 2, 1, 3))      # 2 linhas por banco, meia resolucao de angulo
-    for n, a in (('B_DL', DD & 255), ('B_DH', DD >> 8 | NEG*128), ('B_RL', RR & 255), ('B_RH', RR >> 8), ('B_SL', SL), ('B_LR', LR), ('B_U', o['ucode'])): put(B[n], a)
-    k = np.zeros((3, 32, 256), int)
-    for r in range(15): k[r//6, r % 6*5:r % 6*5+5] = [P0[r] & 255, P0[r] >> 8 & 255, P0[r] >> 16 & 255, DP[r] & 255, DP[r] >> 8 & 255]
-    put(B['B_P'], k); open(f'{out}/prg.bin', 'wb').write(prg.tobytes())
+        put(B['B_FP']+3*g, pairs(nw+o['pf'][g], EX)); k = np.zeros((2, 64, 256), int); k[:, :63] = o['code'][g].reshape(2, 63, 256) | 0x80; put(B['B_CODE']+4*g, k)
+    put(B['B_CLS'], o['cls'][:, :, ::2].reshape(2, 2, 32, 128).transpose(0, 2, 1, 3))      # 2 linhas por banco, meia resolucao de angulo
+    meia = lambda a, b: np.concatenate([a[:, :128] & 255, b[:, :128] & 255], 1)            # 2 tabelas de meia volta por pagina
+    for n, a in (('B_DLF', meia(DD, DF)), ('B_DH', DD >> 8 | NEG*128), ('B_R', meia(RR, RR >> 8)), ('B_S', meia(SL, LR)), ('B_UL', o['ul']), ('B_UU', o['uu'])): put(B[n], a)
+    k = np.zeros((32, 256), int)
+    for r in range(4): k[r*5:r*5+5] = [P0[r] & 255, P0[r] >> 8 & 255, P0[r] >> 16 & 255, DP[r] & 255, DP[r] >> 8 & 255]
+    put(B['B_P'], k)
+    # linhas da rua: desenhos do meio-fio (pagina = inclinacao: codigo, tile, ExRAM), da faixa (tile, ExRAM) e das quinas
+    N = linhas; n = nw+np.maximum(o['tb'], 0); ok = N.TC != 0; k = np.zeros((2, 2, N.NS, 256), int); k[..., :64] = N.TC; k[..., 64:128] = (n & 255)*ok; k[..., 128:192] = (n >> 8 | EX[n])*ok; put(B['B_TB'], enche(k))
+    n = nw+np.maximum(o['tx'], 0); k = np.zeros((30, 6, 2, 128), int); q = n.transpose(0, 2, 1, 3).reshape(30, 6, 2, 64); ok = N.FXV.transpose(0, 2, 1, 3).reshape(30, 6, 2, 64); k[..., :64] = (q & 255)*ok; k[..., 64:] = (q >> 8 | EX[q])*ok
+    for i in range(6): put(B['B_TX']+i, enche(k[i*5:i*5+5]))
+    q = nw+np.maximum(o['tq'], 0); ok = o['tq'] >= 0; put(B['B_TQ'], np.concatenate([(q & 255)*ok, (q >> 8 | EX[q])*ok], 1)); assert (o['tf'][0] == 4).all() and (o['tf'][1] == 3).all() and nw >> 8 == nw+1 >> 8 and EX[nw] == EX[nw+1]
+    k = np.zeros((32, 256), int); w = lambda i, a: k.__setitem__(slice(i, i+2), [a & 255, a >> 8 & 255]); w(0, abs(N.C1)); w(2, abs(N.C2)); k[4] = (N.C1 < 0)*128+(N.C2 < 0)*64+(N.SN < 0)*32; k[5] = N.ST; w(6, N.XV); w(8, abs(N.KQ)); k[9] |= (N.KQ < 0)*128; w(10, N.B0); w(12, N.BD); k[14] = N.LS; k[15] = N.LA
+    k[16:20] = N.RECIP.reshape(4, 256) & 255; k[20:24] = N.RECIP.reshape(4, 256) >> 8; k[24] = N.WCL; k[25, :64], k[25, 64:128], k[25, 128:143] = N.SLT[0], N.SLT[1], N.LRW; k[26:32] = LOWH; put(B['B_LN'], k)
+    open(f'{out}/prg.bin', 'wb').write(prg.tobytes())
     # vistas dos objetos: cabecalhos em paginas ($8000-$8bff), depois 1 byte por sprite.  Banco 0: carro, 1: personagem de perto, 2: de longe
     ex = np.zeros((3, 8192), np.uint8); g = lambda z: F*EYE/z; nv = (objetos.NPH+1)*objetos.MYAW
     for b, (vs, zs, k, zall) in enumerate(((ob['car'], objetos.ZCAR, 9, objetos.ZCAR), (ob['man'][:5*nv], objetos.ZMAN[:5], nv, objetos.ZMAN), (ob['man'][5*nv:], objetos.ZMAN[5:], nv, objetos.ZMAN))):
@@ -258,17 +250,20 @@ def main(out):
             r = bytes(v['rec']); ex[b, i:0x900:256] = [q & 255 for q in (at, 0x80+(at >> 8), len(r), v['pg']+(6 if b else 0), v['t'], round(g(zs[i//k])), v['nc'], v['ox'], v['oy'])]
             ex[b, at:at+len(r)] = np.frombuffer(r, np.uint8); at += len(r); assert at <= (0x1700 if b == 0 else 8192), at
         ex[b, 0x900:0xa00] = abs(np.log(hL(A256))[:, None]-np.log([g(z) for z in zall])).argmin(1); ex[b, 0xa00:0xb00] = np.minimum(255, np.round(hL(A256))); ex[b, 0xb00:0xc00] = np.round(np.arctan(A256/F)*128/math.pi)
-    ex[0, 0x1700:0x2000] = np.concatenate([np.ravel(x) & 255 for x in (GRID, LOGA, LOGB, LOGC, 0xc0+DTAB)])             # vai para a PRG-RAM em $7000
+    ex[0, 0x1700:0x2000] = np.concatenate([np.ravel(x) & 255 for x in (GRID, LOGZ, np.zeros(512, int), 0x80+DTAB)])             # vai para a PRG-RAM em $7000
     open(f'{out}/prgobj.bin', 'wb').write(ex.tobytes())
     def by(f, n, l):
         l = [int(x) & 255 for x in np.ravel(l)]; print(n+':', file=f)
         for i in range(0, len(l), 16): print('  .byte '+','.join(map(str, l[i:i+16])), file=f)
     with open(f'{out}/const.inc', 'w') as f:
         for k, n in B.items(): print(f'{k} = {n | 0x80}', file=f)
-        x, y, a = START; print(f'STARTX = {int(x*256)}\nSTARTY = {int(y*256)}\nSTARTA = {a}\nCARX = {int(CAR[0]*256)}\nCARY = {int(CAR[1]*256)}\nCARA = {CAR[2]}\nDISTW = {round(carro.DIST*256)}\nFP1 = {objetos.FOOTPAL[1]}\nFP2 = {objetos.FOOTPAL[2]}\nNPH = {objetos.NPH}\nZMIN = {int(objetos.ZMAN[0]*256)}\nCUT0 = {NU-NCUT-1}', file=f)
+        x, y, a = START; print(f'STARTX = {int(x*256)}\nSTARTY = {int(y*256)}\nSTARTA = {a}\nCARX = {int(CAR[0]*256)}\nCARY = {int(CAR[1]*256)}\nCARA = {CAR[2]}\nDISTW = {round(carro.DIST*256)}\nFP1 = {objetos.FOOTPAL[1]}\nFP2 = {objetos.FOOTPAL[2]}\nNPH = {objetos.NPH}\nZMIN = {int(objetos.ZMAN[0]*256)}\nCUT0 = {NU-NCUT-1}\nOIT = {OIT}\nCHCAL = {nw & 255}\nCHRUA = {nw+1 & 255}\nCHEX = {nw >> 8 | EX[nw]}', file=f)
     with open(f'{out}/fixed.inc', 'w') as f:
-        by(f, 'typ', 0xa0+21*TYP); by(f, 'setl', [(B['B_PL']+2*q) | 0x80 for q in o['sets']]); by(f, 'setu', [(B['B_PU']+3*q) | 0x80 for q in o['sets']]); by(f, 'invd', INVD); by(f, 'pal', PAL)
-        by(f, 'fgrp', [(B['B_CODE']+4*g) | 0x80 for g in GROUPS]); by(f, 'fpbk', [(B['B_FP']+3*g) | 0x80 for g in GROUPS]); by(f, 'pbk', [(B['B_P']+r//6) | 0x80 for r in range(15)]); by(f, 'ppg', [0x80+r % 6*5 for r in range(15)])
+        by(f, 'typ', 0xa0+21*TYP); by(f, 'setl', [(B['B_PL']+2*q) | 0x80 for q in SETS]); by(f, 'setu', [(B['B_PU']+3*q) | 0x80 for q in SETS]); by(f, 'invd', INVD); by(f, 'pal', PAL)
+        by(f, 'fgrp', [(B['B_CODE']+4*g) | 0x80 for g in GROUPS]); by(f, 'fpbk', [(B['B_FP']+3*g) | 0x80 for g in GROUPS]); by(f, 'ppg', [0x80+r*5 for r in range(4)])
+    with open(f'{out}/linhas.inc', 'w') as f:
+        by(f, 'ctr', linhas.CTR); by(f, 'ulb', [(B['B_UU']+q) | 0x80 for q in ULIST]); by(f, 'txb', [(B['B_TX']+i//5) | 0x80 for i in range(30)]); by(f, 'txp', [0xa0+i % 5*6 for i in range(30)]); by(f, 'tbb', [i*linhas.NS for i in range(4)])
+    with open(f'{out}/fixed.inc', 'a') as f:
         # transito: cruzamentos 0-8 em 6, 16, 26; direcoes 0 leste, 1 sul, 2 oeste, 3 norte; mao direita (faixa a 0.5 do centro)
         rr, rl = 2/math.pi, 4/math.pi; er, el = rr+.5, rl-.5; q = lambda l: np.round(np.array(l)*256).astype(int)
         fr, fl = (np.arange(32)+.5)/32*math.pi/2, (np.arange(64)+.5)/64*math.pi/2
@@ -295,4 +290,4 @@ def main(out):
         print('.segment "XCODE"', file=f)
         for n in ('car', 'cbg', 'cbx'): print(f'{n}lo:', *[f'  .byte <{n}{i}' for i in range(6)], f'{n}hi:', *[f'  .byte >{n}{i}' for i in range(6)], sep='\n', file=f)
     print('tiles: baixo', nw+len(o['tf']), 'cima', len(o['wu']))
-if __name__ == '__main__': main(sys.argv[1])
+if __name__ == "__main__": import genrua; genrua.main(sys.argv[1])

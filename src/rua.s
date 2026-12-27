@@ -15,13 +15,10 @@ oamb   = $6900                  ; a cada vblank quando passa de 8 por linha
 exb    = $6400                  ; 30x32 bytes de ExRAM
 xmap   = $7000                  ; copia das tabelas (igual nos 2 bancos)
 loga   = $7400
-logb   = $7500
-logc   = $7600
 dtab   = $7700
 EXRAM  = $5c00
 RADIUS = 78
 RMAN   = 56                     ; raio do personagem
-HOTPOS = 122*8192+15*256         ; fim dos dados do banco 122: dali em diante, codigo que roda na PRG-RAM
 WHOT   = 2                      ; banco de PRG-RAM com os lacos do chao
 MULA   = $5205
 MULB   = $5206
@@ -47,6 +44,10 @@ colpb:  .res 32                 ; bancos de pares: baixo, cima
 colpt:  .res 32
 coln:   .res 32                 ; linhas de parede embaixo / em cima
 colm:   .res 32
+colul:  .res 32                 ; metade de cima: indice e pagina dos codigos V, codigo U
+colup:  .res 32
+coluu:  .res 32
+fill:   .res 32                 ; tile vazio do chao, por coluna: calcada ou rua
 ocam:   .res 4
 trig:   .res 1
 dcam:   .res 1                  ; distancia da camera a pe' (255 = cheia)
@@ -230,11 +231,13 @@ dm:     .res 1
 dh:     .res 1
 vc:     .res 15
 vd:     .res 15
+a7:     .res 1                  ; angulos & 127
+v7:     .res 1
 acode:  .res 32
 bcode:  .res 32
 
 .segment "DATA"
-.incbin "prg.bin", 0, HOTPOS
+.incbin "prg.bin"
 .segment "PAD"
 .incbin "prgobj.bin", 0, $5000
 .segment "CHR"
@@ -267,6 +270,13 @@ init:
   inc p+1
   inc q+1
   dex
+  bne :-
+  lda #0                        ; camadas das linhas da rua
+  tay
+: .repeat 4, I
+  sta c0m+I*256,y
+  .endrepeat
+  iny
   bne :-
   inc rbank
   lda rbank
@@ -3437,6 +3447,1522 @@ readjoy:
   rts
 
 
+; =================================================================== banco B_Y ===
+; Raios, projecao, bordas e linhas da rua: rodam em $C000, com as tabelas em $8000 e $A000.
+.segment "YCODE"
+.include "linhas.inc"
+dfl = fl                        ; nomes locais para variaveis que so' o chao de longe usa
+; ---------------------------------------------------------------------- raios ---
+rays:
+  lda #B_DLF                    ; [ang & 127] passo, byte do meio; [128 + ang & 127] byte de baixo
+  sta $5114
+  lda #B_DH
+  sta $5115
+  lda angle
+  and #$7f
+  sta a7
+  lda angv
+  and #$7f
+  sta v7
+  lda posx+1
+  eor #$ff
+  sta fxp
+  lda posy+1
+  eor #$ff
+  sta fyp
+  lda posy+2
+  lsr
+  lsr
+  lsr
+  ora #>xmap
+  sta cellh
+  lda posy+2
+  asl
+  asl
+  asl
+  asl
+  asl
+  ora posx+2
+  sta cell
+  ldx #0
+  stx pl
+  stx ph
+  stx mp
+@col:
+  lda cellh
+  sta mp+1
+  txa
+  ora #$80
+  sta pl+1
+  ora #$20
+  sta ph+1
+  ldy a7
+  lda (pl),y
+  sta dxl
+  ldy angle
+  lda (ph),y
+  sta csx,x
+  bmi @xneg
+  sta dxh
+  lda #1
+  sta stepx
+  lda fxp
+  jmp @x1
+@xneg:
+  and #$7f
+  sta dxh
+  lda #$ff
+  sta stepx
+  lda posx+1
+@x1:
+  sta MULA                      ; distancia ate' a 1a linha da grade = fracao * passo
+  lda dxl
+  sta MULB
+  ldy MULB
+  lda dxh
+  sta MULB
+  tya
+  clc
+  adc MULA
+  sta sxl
+  lda MULB
+  adc #0
+  sta sxh
+  ldy v7
+  lda (pl),y
+  sta dyl
+  ldy angv
+  lda (ph),y
+  sta csy,x
+  bmi @yneg
+  sta dyh
+  lda #32
+  sta stepy
+  lda #0
+  sta stepyh
+  lda fyp
+  jmp @y1
+@yneg:
+  and #$7f
+  sta dyh
+  lda #<(-32)
+  sta stepy
+  lda #$ff
+  sta stepyh
+  lda posy+1
+@y1:
+  sta MULA
+  lda dyl
+  sta MULB
+  ldy MULB
+  lda dyh
+  sta MULB
+  tya
+  clc
+  adc MULA
+  sta syl
+  lda MULB
+  adc #0
+  sta syh
+  ldy cell
+@walk:
+  lda sxl
+  cmp syl
+  lda sxh
+  sbc syh
+  bcs @ystep
+  tya
+  clc
+  adc stepx
+  tay
+  lda (mp),y
+  bmi @hitx
+  clc
+  lda sxl
+  adc dxl
+  sta sxl
+  lda sxh
+  adc dxh
+  sta sxh
+  jmp @walk
+@ystep:
+  tya
+  clc
+  adc stepy
+  tay
+  lda mp+1
+  adc stepyh
+  sta mp+1
+  lda (mp),y
+  bmi @hity
+  clc
+  lda syl
+  adc dyl
+  sta syl
+  lda syh
+  adc dyh
+  sta syh
+  jmp @walk
+@hitx:                          ; distancia exata: (parede - camera) * passo, com o passo em 24 bits
+  sta colv,x
+  tya
+  and #31
+  sta t1
+  lda csx,x
+  bmi :+
+  sec
+  lda #0
+  sbc posx+1
+  sta sl
+  lda t1
+  sbc posx+2
+  jmp :++
+: clc
+  lda posx+1
+  sta sl
+  lda posx+2
+  sbc t1
+: sta sh
+  lda dxl
+  sta rl
+  lda dxh
+  sta rh
+  lda a7
+  ldy #0
+  beq @dist
+@hity:
+  sta colv,x
+  lda mp+1
+  and #3
+  sta t1
+  tya
+  asl
+  rol t1
+  asl
+  rol t1
+  asl
+  rol t1
+  lda csy,x
+  bmi :+
+  sec
+  lda #0
+  sbc posy+1
+  sta sl
+  lda t1
+  sbc posy+2
+  jmp :++
+: clc
+  lda posy+1
+  sta sl
+  lda posy+2
+  sbc t1
+: sta sh
+  lda dyl
+  sta rl
+  lda dyh
+  sta rh
+  lda v7
+  ldy #$40
+@dist:
+  ora #$80
+  sta t0
+  tya
+  sta colax,x
+  ldy t0
+  lda sh
+  sta MULA
+  lda rl
+  sta MULB
+  lda MULA
+  sta zl
+  lda MULB
+  sta zh
+  lda rh
+  sta MULB
+  lda MULA
+  clc
+  adc zh
+  sta zh
+  lda (pl),y
+  sta MULB
+  lda MULB
+  sec
+  adc zl
+  sta zl
+  bcc :+
+  inc zh
+: lda sl
+  sta MULA
+  lda rh
+  sta MULB
+  lda MULA
+  clc
+  adc zl
+  sta zl
+  lda MULB
+  adc zh
+  sta zh
+  lda rl
+  sta MULB
+  lda MULB
+  clc
+  adc zl
+  sta czl,x
+  lda zh
+  adc #0
+  sta czh,x
+  ldy #0
+  lda colv,x
+  cmp #$ff
+  bne :+
+  iny
+: tya
+  sta colsky,x
+  inx
+  cpx #32
+  beq :+
+  jmp @col
+: rts
+; ------------------------------------------------------------------ projecao ---
+project:
+  lda #0
+  sta p
+  sta q
+  sta pl
+  ldx #0
+@col:
+  lda colsky,x
+  eor #1
+  sta colw,x
+  bne :+
+  lda #0
+  sta coln,x
+  sta colm,x
+  jmp @next
+: txa
+  ora #$80
+  sta pl+1
+  lda #B_R                      ; [ang & 127] byte de baixo, [128 + ...] de cima
+  sta $5114
+  ldy a7                        ; face y: posicao = posx + z*rx
+  lda colax,x
+  bne :+
+  ldy v7                        ; face x: posicao = posy + z*ry
+: lda (pl),y
+  sta rl
+  tya
+  ora #$80
+  tay
+  lda (pl),y
+  sta rh
+  lda czh,x
+  sta zh
+  sta MULA
+  lda rl
+  sta MULB
+  lda MULA
+  sta t0
+  lda MULB
+  sta t1
+  lda rh
+  sta MULB
+  lda MULA
+  clc
+  adc t1
+  sta t1
+  lda czl,x
+  sta zl
+  sta MULA
+  lda MULA
+  clc
+  adc t0
+  sta t0
+  lda MULB
+  adc t1
+  sta t1
+  lda rl
+  sta MULB
+  lda MULB
+  clc
+  adc t0
+  sta t0
+  lda t1
+  adc #0
+  asl t0
+  rol
+  sta t0                        ; fracao de z*r
+  lda colax,x
+  bne @facey
+  ldy angle
+  sty ai
+  lda csy,x
+  bmi :+
+  lda posy+1
+  clc
+  adc t0
+  jmp @xflip
+: lda posy+1
+  sec
+  sbc t0
+@xflip:
+  ldy csx,x
+  sty sh
+  bpl @ustore
+  eor #$ff
+  jmp @ustore
+@facey:
+  ldy angv
+  sty ai
+  lda csx,x
+  bmi :+
+  lda posx+1
+  clc
+  adc t0
+  jmp @yflip
+: lda posx+1
+  sec
+  sbc t0
+@yflip:
+  ldy csy,x
+  sty sh
+  bmi @ustore
+  eor #$ff
+@ustore:
+  sta colru,x
+  ldy #0                        ; z = m * 2^k
+  lda zh
+  beq :++
+: lsr zh
+  ror zl
+  iny
+  lda zh
+  bne :-
+  cpy #6
+  bcc :+
+  ldy #5
+  lda #255
+  sta zl
+: sty t1
+  ldy zl
+  lda loga,y
+  ldy t1
+  sec
+  sbc m34,y
+  bcs :+
+  lda #0
+: sta lv                        ; altura em log: metade de cima
+  lda #B_LN
+  sta $5114
+  tya
+  clc
+  adc #$9a
+  sta q+1
+  ldy zl
+  lda (q),y
+  sta sl                        ; altura da base: metade de baixo
+  lda #B_S                      ; inclinacao depende so' da coluna e do angulo
+  sta $5114
+  lda ai
+  and #$7f
+  tay
+  lda (pl),y
+  sta t0
+  tya
+  ora #$80
+  tay
+  lda (pl),y
+  sta rl                        ; compressao: 1/|r| em log
+  lda ai                        ; sinal: negativo se sen e direcao tem o mesmo sinal
+  eor sh
+  bmi :+
+  lda t0
+  clc
+  adc #12
+  sta t0
+: ldy t0
+  lda setl,y
+  sta colpb,x
+  lda setu,y
+  sta colpt,x
+  tya
+  lsr
+  sta t1
+  clc
+  adc #B_VL
+  sta colvb,x
+  sta $5114
+  lda colv,x
+  and #4                        ; variante de altura do predio
+  beq :+
+  lda #12
+: clc
+  adc #B_VU
+  adc t1
+  sta colvt,x
+  sta $5115
+  tya                           ; pagina = (s & 1) * 16 + altura >> 4; indice = (altura & 15) * 16
+  and #1
+  asl
+  asl
+  asl
+  asl
+  ora #$80
+  sta t1
+  lda sl
+  lsr
+  lsr
+  lsr
+  lsr
+  ora t1
+  sta colvp,x
+  sta p+1
+  lda sl
+  asl
+  asl
+  asl
+  asl
+  sta colvl,x
+  ora #15
+  tay
+  lda (p),y
+  sta coln,x
+  lda lv
+  lsr
+  lsr
+  lsr
+  lsr
+  ora t1
+  ora #$20
+  sta colup,x
+  sta p+1
+  lda lv
+  asl
+  asl
+  asl
+  asl
+  sta colul,x
+  ora #15
+  tay
+  lda (p),y
+  sta colm,x
+  lda lv                        ; compressao horizontal = z / (f |r|)
+  eor #$ff
+  clc
+  adc rl
+  tay
+  bcs :+
+  lda dtab,y
+  bcc @d1
+: lda dtab+256,y
+@d1:
+  sta q+1
+  and #$1f
+  sta cold,x
+  lda #B_UL
+  sta $5114
+  ldy colru,x
+  lda (q),y
+  sta colu,x
+  ldy t0
+  lda ulb,y
+  sta $5114
+  ldy colru,x
+  lda (q),y
+  sta coluu,x
+  lda colax,x
+  bne :+
+  lda colv,x                    ; faces leste/oeste: bits 3-4
+  asl
+  asl
+  asl
+  jmp @palm
+: lda colv,x
+  lsr
+  ror
+  ror
+@palm:
+  and #$c0
+  sta colpal,x
+@next:
+  inx
+  cpx #32
+  beq :+
+  jmp @col
+: lda #0
+  sta q
+  rts
+; borda do predio contra o ceu, com precisao de pixel: k = px do centro da coluna ate' a quina
+edges:
+  ldx #0
+@col:
+  lda colsky,x
+  beq :+
+  jmp @next
+: cpx #31
+  beq @left
+  lda colsky+1,x
+  beq @left
+  lda colru,x
+  eor #$ff
+  jsr edgek
+  bcs :+
+  adc #CUT0+4                   ; k < 4: corta esta coluna
+  sta colu,x
+  sta coluu,x
+  bne @left
+: beq @left
+  sbc #4                        ; k > 4: a parede invade a coluna vizinha
+  cmp #8
+  bcc :+
+  lda #7
+  clc
+: adc #CUT0
+  pha
+  txa
+  tay
+  iny
+  jsr copycol
+  pla
+  sta colu,y
+  sta coluu,y
+@left:
+  cpx #0
+  beq @next
+  lda colsky-1,x
+  beq @next
+  lda colru,x
+  jsr edgek
+  bcs :+
+  sta t0
+  lda #CUT0+11
+  sec
+  sbc t0
+  sta colu,x
+  sta coluu,x
+  bne @next
+: beq @next
+  sbc #4
+  cmp #8
+  bcc :+
+  lda #7
+: sta t0
+  lda #CUT0+15
+  sec
+  sbc t0
+  pha
+  txa
+  tay
+  dey
+  jsr copycol
+  pla
+  sta colu,y
+  sta coluu,y
+@next:
+  inx
+  cpx #32
+  beq :+
+  jmp @col
+: rts
+edgek:                          ; A = distancia (1/256 celula) -> A = min(k, 15), comparado com 4
+  sta MULA
+  ldy cold,x
+  lda invd,y
+  sta MULB
+  lda MULB
+  beq :+
+  lda #15
+  bne :++
+: lda MULA
+  lsr
+  lsr
+  lsr
+  lsr
+: cmp #4
+  rts
+copycol:                        ; coluna X -> Y (menos colu e coluu)
+  .repeat 11, I
+  lda .ident(.concat("cc", .string(I))),x
+  sta .ident(.concat("cc", .string(I))),y
+  .endrepeat
+  lda #1
+  sta colw,y
+  rts
+cc0 = colpal
+cc1 = colvb
+cc2 = colvt
+cc3 = colvp
+cc4 = colvl
+cc5 = colpb
+cc6 = colpt
+cc7 = coln
+cc8 = colm
+cc9 = colul
+cc10 = colup
+
+
+; ------------------------------------------------------------- linhas da rua ---
+; Meio-fio e faixa das linhas de tiles 4-14 sao retas na tela.  Cada reta e' percorrida de coluna em coluna
+; (deitada) ou de linha em linha (em pe'); a posicao dentro do tile (1/4 px) e a inclinacao escolhem o desenho.
+; Depois, de baixo para cima, cada tile vazio vira rua ou calcada e onde duas retas se cruzam entra uma quina.
+LNP = $8000                     ; paginas do banco B_LN
+c0m = $7900                     ; camadas: o que cada eixo desenhou no tile (mesmo deslocamento de lnt)
+c1m = $7b00
+v0_ = sxl                       ; reta: posicao v (24 bits) e passo st
+v1_ = sxh
+v2_ = syl
+s0_ = dxl
+s1_ = dxh
+s2_ = dyl
+adl = stepx
+adh = stepy
+dsg = stepyh
+d0l = fxp
+d0h = fyp
+cc_ = cell
+kk_ = cellh
+e_  = ysave                     ; 15 = deitada, 0 = em pe'
+rx  = grp
+rt  = row
+ro  = cnt
+o1  = grpn
+a1_ = axis
+zc  = fl
+zlo = fm
+zex = fh
+m0_ = ty
+la_ = dh
+chaol:
+  lda #B_LN
+  sta $5114
+  lda #0
+  sta mp
+  sta axs
+  lda angle                     ; setor da camera: qual eixo e' a camada 0
+  clc
+  adc #32
+  and #64
+  sta fsw
+  ldx #0
+  lda fsw
+  beq :+
+  ldx #3
+: jsr eixo
+  lda #$80
+  sta axs
+  ldx #3
+  lda fsw
+  beq :+
+  ldx #0
+: jsr eixo
+  jmp junta
+eixo:
+  ldy angle
+  cpx #0
+  beq :+
+  ldy angv
+: sty ai
+  ldy posx+2,x
+  lda ctr,y
+  sta cc_
+  sec                           ; d0 = centro da rua mais perto - camera
+  lda #0
+  sbc posx+1,x
+  sta d0l
+  lda cc_
+  sbc posx+2,x
+  sta d0h
+  lda posx+1,x                  ; borda de baixo da tela: rua ou calcada, por coluna
+  sta t0
+  lda posx+2,x
+  .repeat 4
+  asl t0
+  rol
+  .endrepeat
+  sta t1
+  lda cc_
+  asl
+  asl
+  asl
+  asl
+  eor #$ff
+  sec
+  adc t1
+  sta t1
+  ldy ai
+  lda LNP+$a00,y
+  clc
+  adc t0
+  sta t0
+  lda LNP+$b00,y
+  adc t1
+  clc
+  adc #$10
+  sta t1
+  ldx #0
+  bit axs
+  bpl :+
+  ldx #32
+: lda #32
+  sta cnt
+@st:
+  lda t1
+  cmp #$20
+  lda #0
+  bcs :+
+  lda #$80
+: sta acode,x
+  lda t0
+  clc
+  adc LNP+$c00,y
+  sta t0
+  lda t1
+  adc LNP+$d00,y
+  sta t1
+  inx
+  dec cnt
+  bne @st
+  lda #0
+  sta kk_
+@k:
+  jsr linha
+  inc kk_
+  lda kk_
+  cmp #3
+  bne @k
+  rts
+kadd: .byte 0, $ff, 1
+linha:                          ; uma reta: kk_ 0 = faixa, 1 = meio-fio de antes, 2 = de depois
+  ldy kk_
+  lda d0h
+  clc
+  adc kadd,y
+  sta dsg
+  bmi :+
+  sta adh
+  lda d0l
+  sta adl
+  jmp @abs
+: sec
+  lda #0
+  sbc d0l
+  sta adl
+  lda #0
+  sbc dsg
+  sta adh
+@abs:
+  lda adh
+  cmp #4
+  bcc :+
+  rts
+: ldy ai
+  cmp #0
+  bne @deit
+  lda LNP+$500,y
+  beq :+
+  cmp adl
+  bcc :+
+  jmp @pe
+: lda adl
+  cmp #96
+  bcs @deit
+  rts
+@deit:                          ; deitada: v = C1 / d, passo = C2 / d
+  lda #15
+  sta e_
+  lda adh
+  ora #$90
+  sta mp+1
+  ldy adl
+  lda (mp),y
+  sta rl
+  lda mp+1
+  clc
+  adc #4
+  sta mp+1
+  lda (mp),y
+  sta rh
+  ldy ai
+  lda LNP,y
+  sta sl
+  lda LNP+$100,y
+  sta sh
+  jsr mul16
+  lda #0
+  sta v0_
+  lda t1
+  sta v1_
+  lda m0_
+  sta v2_
+  ldy ai
+  lda LNP+$400,y
+  eor dsg
+  bpl :+
+  sec
+  lda #0
+  sbc v1_
+  sta v1_
+  lda #0
+  sbc v2_
+  sta v2_
+: lda LNP+$200,y
+  sta sl
+  lda LNP+$300,y
+  sta sh
+  jsr mul16
+  lda t0
+  sta s0_
+  lda t1
+  sta s1_
+  lda m0_
+  sta s2_
+  ldy ai
+  lda LNP+$400,y
+  asl
+  eor dsg
+  bpl :+
+  jsr negst
+: lda adh                       ; largura da faixa: log da distancia
+  sta t0
+  lda adl
+  lsr t0
+  ror
+  lsr t0
+  ror
+  tay
+  lda LNP+$f00,y
+  sta la_
+  jmp @inc
+@pe:                            ; em pe': v = XV + (t + .5) * passo, passo = KQ * d
+  lda #0
+  sta e_
+  lda adl
+  sta MULA
+  lda LNP+$800,y
+  sta MULB
+  lda MULA
+  sta s0_
+  lda MULB
+  sta s1_
+  lda LNP+$900,y
+  and #$7f
+  sta MULB
+  lda MULA
+  clc
+  adc s1_
+  sta s1_
+  lda MULB
+  adc #0
+  sta s2_
+  lda LNP+$900,y
+  eor dsg
+  bpl :+
+  jsr negst
+: ldy ai
+  lda LNP+$e00,y
+  sta la_
+  lda s2_                       ; passo / 2
+  cmp #$80
+  ror
+  sta v2_
+  lda s1_
+  ror
+  sta v1_
+  lda s0_
+  ror
+  sta v0_
+  lda s0_                       ; + 4 passos
+  sta t0
+  lda s1_
+  sta t1
+  lda s2_
+  asl t0
+  rol t1
+  rol
+  asl t0
+  rol t1
+  rol
+  sta m0_
+  lda t0
+  clc
+  adc v0_
+  sta v0_
+  lda t1
+  adc v1_
+  sta v1_
+  lda m0_
+  adc v2_
+  sta v2_
+  lda v1_
+  clc
+  adc LNP+$600,y
+  sta v1_
+  lda v2_
+  adc LNP+$700,y
+  sta v2_
+@inc:                           ; inclinacao em 64 passos
+  lda s2_
+  clc
+  adc #2
+  bpl :+
+  lda #0
+  beq @sl
+: cmp #4
+  bcc :+
+  lda #63
+  bne @sl
+: sta t0
+  lda s1_
+  lsr t0
+  ror
+  lsr t0
+  ror
+  lsr
+  lsr
+@sl:
+  tay
+  lda kk_
+  bne @fio
+  lda LNP+$1940,y               ; faixa: por linha de tiles, a pagina da largura
+  clc
+  adc e_
+  tay
+  lda txb,y
+  sta $5115
+  lda txp,y
+  sta t1
+  ldx #14
+: lda LNP+$1980,x
+  clc
+  adc la_
+  tay
+  lda LNP+$1800,y
+  tay
+  lsr
+  clc
+  adc t1
+  sta vc,x
+  tya
+  lsr
+  lda #0
+  ror
+  sta vd,x
+  dex
+  cpx #4
+  bcs :-
+  bcc @corre
+@fio:
+  lda LNP+$1900,y
+  sta t0
+  ldy ai
+  ldx e_
+  beq :+
+  lda dsg                       ; deitada: rua embaixo se d < 0 no de antes, d > 0 no de depois
+  jmp :++
+: lda LNP+$400,y                ; em pe': sinal do seno (bit 5)
+  asl
+  asl
+: and #$80                      ; bit 7 = 1 combina com kk_ = 1
+  ldx kk_
+  cpx #1
+  beq :+
+  eor #$80
+: asl
+  lda #0
+  rol
+  ldx e_
+  beq :+
+  ora #2
+: tax
+  lda tbb,x
+  clc
+  adc t0
+  tay
+  lsr
+  lsr
+  lsr
+  lsr
+  lsr
+  clc
+  adc #B_TB
+  sta $5115
+  tya
+  and #31
+  ora #$a0
+  sta mp+1
+@corre:
+  lda e_
+  beq @cpe
+  lda #0
+  sta rx
+@qd:                            ; deitada: colunas 0-31
+  lda v2_
+  cmp #6
+  bcc @sd
+  cmp #32
+  bcs @sd
+  lsr
+  sta a1_
+  tax
+  lda v1_
+  ror
+  lsr
+  lsr
+  lsr
+  ldy kk_
+  bne @fd
+  lsr
+  clc
+  adc #24
+  sta o1
+  jsr regx
+  ldx a1_
+  dex
+  lda o1
+  clc
+  adc #16
+  jsr regx
+  ldx a1_
+  inx
+  lda o1
+  sec
+  sbc #16
+  jsr regx
+  jmp @sd
+@fd:
+  clc
+  adc #16
+  sta o1
+  jsr regb
+  ldx a1_
+  lda o1
+  cmp #32
+  bcs :+
+  dex
+  adc #32
+  jsr regb
+  jmp @sd
+: inx
+  sbc #32
+  jsr regb
+@sd:
+  jsr anda
+  inc rx
+  lda rx
+  cmp #32
+  bne @qd
+  rts
+@cpe:
+  lda #4
+  sta rt
+@qp:                            ; em pe': linhas de tiles 4-14
+  lda v2_
+  clc
+  adc #2
+  cmp #68
+  bcs @sp
+  lda v2_
+  cmp #$80
+  ror
+  sta a1_
+  sta rx
+  lda v1_
+  ror
+  lsr
+  lsr
+  lsr
+  ldy kk_
+  bne @fp
+  lsr
+  clc
+  adc #24
+  sta o1
+  jsr rpx
+  ldx a1_
+  dex
+  stx rx
+  lda o1
+  clc
+  adc #16
+  jsr rpx
+  ldx a1_
+  inx
+  stx rx
+  lda o1
+  sec
+  sbc #16
+  jsr rpx
+  jmp @sp
+@fp:
+  clc
+  adc #16
+  sta o1
+  jsr rpb
+  ldx a1_
+  lda o1
+  cmp #32
+  bcs :+
+  dex
+  stx rx
+  adc #32
+  jsr rpb
+  jmp @sp
+: inx
+  stx rx
+  sbc #32
+  jsr rpb
+@sp:
+  jsr anda
+  inc rt
+  lda rt
+  cmp #15
+  bne @qp
+  rts
+anda:
+  lda v0_
+  clc
+  adc s0_
+  sta v0_
+  lda v1_
+  adc s1_
+  sta v1_
+  lda v2_
+  adc s2_
+  sta v2_
+  rts
+negst:
+  sec
+  lda #0
+  sbc s0_
+  sta s0_
+  lda #0
+  sbc s1_
+  sta s1_
+  lda #0
+  sbc s2_
+  sta s2_
+  rts
+mul16:                          ; sh:sl * rh:rl -> bytes 1, 2 e 3 em t0, t1, m0_
+  lda sl
+  sta MULA
+  lda rl
+  sta MULB
+  lda MULB
+  sta t0
+  lda rh
+  sta MULB
+  lda MULA
+  clc
+  adc t0
+  sta t0
+  lda MULB
+  adc #0
+  sta t1
+  lda sh
+  sta MULA
+  lda #0
+  sta m0_
+  lda MULB                      ; sh * rh
+  tay
+  lda MULA
+  clc
+  adc t1
+  sta t1
+  tya
+  adc #0
+  sta m0_
+  lda rl
+  sta MULB
+  lda MULA
+  clc
+  adc t0
+  sta t0
+  lda MULB
+  adc t1
+  sta t1
+  bcc :+
+  inc m0_
+: rts
+rowlo:
+  .repeat 15, I
+  .byte <($e0+I*32)
+  .endrepeat
+rpb:
+  ldx rx
+  cpx #32
+  bcs rout
+  ldx rt
+regb:                           ; meio-fio: A = posicao no tile, X = linha, rx = coluna
+  cpx #4
+  bcc rout
+  cpx #15
+  bcs rout
+  sta ro
+  ldy rx
+  txa
+  cmp coln,y
+  bcc rout
+  ldy ro
+  lda (mp),y
+  beq rout
+  sta zc
+  tya
+  ora #$40
+  tay
+  lda (mp),y
+  sta zlo
+  tya
+  eor #$c0
+  tay
+  lda (mp),y
+  sta zex
+  lda rowlo,x
+  ora rx
+  tay
+  bit axs
+  bmi rbb_
+  cpx #9
+  bcs rba3_
+  lda c1m,y
+  bne :+
+  lda zlo
+  sta $6200,y
+  lda zex
+  sta $6600,y
+: lda zc
+  sta c0m,y
+rout:
+  rts
+rba3_:
+  lda c1m+$100,y
+  bne :+
+  lda zlo
+  sta $6300,y
+  lda zex
+  sta $6700,y
+: lda zc
+  sta c0m+$100,y
+  rts
+rbb_:
+  cpx #9
+  bcs rbb3_
+  lda c0m,y
+  bne :+
+  lda zlo
+  sta $6200,y
+  lda zex
+  sta $6600,y
+: lda zc
+  sta c1m,y
+  rts
+rbb3_:
+  lda c0m+$100,y
+  bne :+
+  lda zlo
+  sta $6300,y
+  lda zex
+  sta $6700,y
+: lda zc
+  sta c1m+$100,y
+  rts
+rpx:
+  ldx rx
+  cpx #32
+  bcs rout
+  ldx rt
+regx:                           ; faixa: vai por cima do que o outro eixo tiver posto
+  cpx #4
+  bcc rout
+  cpx #15
+  bcs rout
+  sta ro
+  ldy rx
+  txa
+  cmp coln,y
+  bcc rout
+  lda vc,x
+  sta mp+1
+  lda vd,x
+  ora ro
+  ora #$40
+  tay
+  lda (mp),y
+  beq rout
+  sta zex
+  tya
+  eor #$40
+  tay
+  lda (mp),y
+  sta zlo
+  lda rowlo,x
+  ora rx
+  tay
+  cpx #9
+  bcs @p3
+  lda zlo
+  sta $6200,y
+  lda zex
+  sta $6600,y
+  lda #$80
+  bit axs
+  bmi :+
+  sta c0m,y
+  rts
+: sta c1m,y
+  rts
+@p3:
+  lda zlo
+  sta $6300,y
+  lda zex
+  sta $6700,y
+  lda #$80
+  bit axs
+  bmi :+
+  sta c0m+$100,y
+  rts
+: sta c1m+$100,y
+  rts
+; de baixo para cima: rua ou calcada nos tiles vazios, quinas nos cruzamentos
+.macro linhac c0, c1, tl, ex
+  .local l, cheio, so0, so1, rua, fica, prox
+l:
+  lda c0,y
+  ora c1,y
+  bne cheio
+  lda fill,x
+  sta tl,y
+  lda #CHEX
+  sta ex,y
+prox:
+  iny
+  cpx right
+  inx
+  bcc l
+  jmp juntan
+cheio:
+  lda c0,y
+  beq so1
+  sta v0_
+  lda c1,y
+  beq so0
+  sta v1_
+  sty t1
+  lda v0_
+  and #$7f
+  lsr
+  lsr
+  lsr
+  lsr
+  lsr
+  clc
+  adc #B_TQ
+  sta $5115
+  lda v0_
+  and #31
+  ora #$a0
+  sta mp+1
+  lda v1_
+  and #$7f
+  tay
+  lda (mp),y
+  sta zlo
+  tya
+  ora #$80
+  tay
+  lda (mp),y
+  sta zex
+  ldy t1
+  lda v0_
+  and #$80
+  sta acode,x
+  lda v1_
+  and #$80
+  sta bcode,x
+  lda zex
+  beq fica
+  sta ex,y
+  lda zlo
+  sta tl,y
+  jmp fica
+so0:
+  lda v0_
+  and #$80
+  sta acode,x
+  lda bcode,x
+  jmp rua
+so1:
+  lda c1,y
+  and #$80
+  sta bcode,x
+  lda acode,x
+rua:
+  beq fica
+  lda #CHRUA
+  sta tl,y
+  lda #CHEX
+  sta ex,y
+fica:
+  lda #0
+  sta c0,y
+  sta c1,y
+  lda acode,x
+  ora bcode,x
+  asl
+  lda #CHCAL
+  adc #0
+  sta fill,x
+  jmp prox
+.endmacro
+junta:
+  ldx #31
+: lda acode,x
+  ora bcode,x
+  asl
+  lda #CHCAL                    ; rua = calcada + 1
+  adc #0
+  sta fill,x
+  dex
+  bpl :-
+  lda #0
+  sta left
+  lda #31
+  sta right
+  lda #14
+  sta row
+juntar:                         ; colunas em que a parede nao chega nesta linha
+  lda row
+  ldx left
+: cmp coln,x
+  bcs :+
+  inx
+  cpx #32
+  bne :-
+  rts
+: stx left
+  ldx right
+: cmp coln,x
+  bcs :+
+  dex
+  bpl :-
+: stx right
+  tax
+  lda rowlo,x
+  ora left
+  tay
+  cpx #9
+  ldx left
+  bcs :+
+  jmp junta2
+: linhac c0m+$100, c1m+$100, $6300, $6700
+junta2:
+  linhac c0m, c1m, $6200, $6600
+juntan:
+  dec row
+  lda row
+  cmp #4
+  bcc :+
+  jmp juntar
+: rts
+
 .segment "FIXED"
 .include "fixed.inc"
 reset:
@@ -3513,9 +5039,12 @@ mainloop:
   jsr dosnap
   lda #0
   sta q
+  lda #B_Y
+  sta $5116
   jsr rays
   jsr project
   jsr edges
+  jsr chaol
   jsr floor
   jsr walls
   lda #B_X
@@ -3539,535 +5068,29 @@ mainloop:
   inc state
   jmp mainloop
 
-; ---------------------------------------------------------------------- raios ---
-rays:
-  lda #B_DL
-  sta $5114
-  lda #B_DH
-  sta $5115
-  lda posx+1
-  eor #$ff
-  sta fxp
-  lda posy+1
-  eor #$ff
-  sta fyp
-  lda posy+2
-  lsr
-  lsr
-  lsr
-  ora #>xmap
-  sta cellh
-  lda posy+2
-  asl
-  asl
-  asl
-  asl
-  asl
-  ora posx+2
-  sta cell
-  ldx #0
-  stx pl
-  stx ph
-@col:
-  lda cellh
-  sta mp+1
-  txa
-  ora #$80
-  sta pl+1
-  ora #$20
-  sta ph+1
-  ldy angle
-  lda (pl),y
-  sta dxl
-  lda (ph),y
-  sta csx,x
-  bmi @xneg
-  sta dxh
-  lda #1
-  sta stepx
-  lda fxp
-  jmp @x1
-@xneg:
-  and #$7f
-  sta dxh
-  lda #$ff
-  sta stepx
-  lda posx+1
-@x1:
-  sta MULA                      ; distancia ate' a 1a linha da grade = fracao * passo
-  lda dxl
-  sta MULB
-  ldy MULB
-  lda dxh
-  sta MULB
-  tya
-  clc
-  adc MULA
-  sta sxl
-  lda MULB
-  adc #0
-  sta sxh
-  ldy angv
-  lda (pl),y
-  sta dyl
-  lda (ph),y
-  sta csy,x
-  bmi @yneg
-  sta dyh
-  lda #32
-  sta stepy
-  lda #0
-  sta stepyh
-  lda fyp
-  jmp @y1
-@yneg:
-  and #$7f
-  sta dyh
-  lda #<(-32)
-  sta stepy
-  lda #$ff
-  sta stepyh
-  lda posy+1
-@y1:
-  sta MULA
-  lda dyl
-  sta MULB
-  ldy MULB
-  lda dyh
-  sta MULB
-  tya
-  clc
-  adc MULA
-  sta syl
-  lda MULB
-  adc #0
-  sta syh
-  ldy cell
-@walk:
-  lda sxl
-  cmp syl
-  lda sxh
-  sbc syh
-  bcs @ystep
-  tya
-  clc
-  adc stepx
-  tay
-  lda (mp),y
-  bmi @hitx
-  clc
-  lda sxl
-  adc dxl
-  sta sxl
-  lda sxh
-  adc dxh
-  sta sxh
-  jmp @walk
-@ystep:
-  tya
-  clc
-  adc stepy
-  tay
-  lda mp+1
-  adc stepyh
-  sta mp+1
-  lda (mp),y
-  bmi @hity
-  clc
-  lda syl
-  adc dyl
-  sta syl
-  lda syh
-  adc dyh
-  sta syh
-  jmp @walk
-@hitx:
-  sta colv,x
-  lda sxl
-  sta czl,x
-  lda sxh
-  sta czh,x
-  lda #0
-  beq @next
-@hity:
-  sta colv,x
-  lda syl
-  sta czl,x
-  lda syh
-  sta czh,x
-  lda #$40
-@next:
-  sta colax,x
+zlog:                           ; distancia zh:zl -> A = log da altura do rodape (usa Y, t1): z = m * 2^k
+  lda zl
+  sta t1
   ldy #0
-  lda colv,x
-  cmp #$ff
-  bne :+
-  iny
-: tya
-  sta colsky,x
-  inx
-  cpx #32
-  beq :+
-  jmp @col
-: rts
-
-
-zlog:                           ; distancia zh:zl -> A = log da altura do rodape (usa Y, t1)
   lda zh
-  cmp #2
-  bcs :+
-  lsr
-  lda zl
-  ror
-  tay
-  lda loga,y
-  rts
-: cmp #8
-  bcs :+
-  sta t1
-  lda zl
-  lsr t1
-  ror
-  lsr t1
-  ror
-  lsr t1
-  ror
-  tay
-  lda logb,y
-  rts
-: cmp #32
-  bcs :+
-  sta t1
-  lda zl
-  asl
-  rol t1
-  asl
-  rol t1
-  asl
-  rol t1
-  ldy t1
-  lda logc,y
-  rts
-: lda logc+255
-  rts
-
-; ------------------------------------------------------------------ projecao ---
-project:
-  lda #B_RL
-  sta $5114
-  lda #B_RH
-  sta $5115
-  ldx #0
-@col:
-  lda colsky,x
-  eor #1
-  sta colw,x
-  bne :+
-  lda #0
-  sta coln,x
-  sta colm,x
-  jmp @next
-:
-  txa
-  ora #$80
-  sta pl+1
-  ora #$20
-  sta ph+1
-  lda colax,x
-  beq :+
-  ldy angle                     ; face y: posicao = posx + z*rx
-  jmp @mul
-: ldy angv                      ; face x: posicao = posy + z*ry
-@mul:
-  lda (pl),y
-  sta rl
-  lda (ph),y
-  sta rh
-  lda czh,x
-  sta zh
-  sta MULA
-  lda rl
-  sta MULB
-  lda MULA
-  sta t0
-  lda MULB
-  sta t1
-  lda rh
-  sta MULB
-  lda MULA
-  clc
-  adc t1
-  sta t1
-  lda czl,x
-  sta MULA
-  lda MULA
-  clc
-  adc t0
-  sta t0
-  lda MULB
-  adc t1
-  asl t0
-  rol
-  sta t0                        ; fracao de z*r
-  lda colax,x
-  bne @facey
-  ldy angle
-  sty ai
-  lda csy,x
-  bmi :+
-  lda posy+1
-  clc
-  adc t0
-  jmp @xflip
-: lda posy+1
-  sec
-  sbc t0
-@xflip:
-  ldy csx,x
-  sty sh
-  bpl @ustore
-  eor #$ff
-  jmp @ustore
-@facey:
-  ldy angv
-  sty ai
-  lda csx,x
-  bmi :+
-  lda posx+1
-  clc
-  adc t0
-  jmp @yflip
-: lda posx+1
-  sec
-  sbc t0
-@yflip:
-  ldy csy,x
-  sty sh
-  bmi @ustore
-  eor #$ff
-@ustore:
-  sta colru,x
-  lda czl,x
-  sta zl
-  jsr zlog
-  sta lv
-  lda #B_SL                     ; inclinacao depende so' da coluna e do angulo
-  sta $5116
-  txa
-  ora #$c0
-  sta pl+1
-  ldy ai
-  lda (pl),y
-  sta t0
-  tya                           ; sinal: negativo se sen e direcao tem o mesmo sinal
-  eor sh
-  bmi :+
-  lda t0
-  clc
-  adc #12
-  sta t0
-: ldy t0
-  lda setl,y
-  sta colpb,x
-  lda setu,y
-  sta colpt,x
-  tya
-  lsr
-  lsr
-  sta t1
-  ora #B_VL
-  sta colvb,x
-  lda colv,x
-  and #4                        ; variante de altura do predio
-  beq :+
-  lda #6
-: clc
-  adc #B_VU
-  adc t1
-  sta colvt,x
-  lda lv                        ; pagina = (s & 3) * 8 + L >> 5; indice = (L >> 1) * 16
-  asl
-  asl
-  asl
-  and #$f0
-  sta colvl,x
-  lda lv
-  lsr
-  lsr
-  lsr
-  lsr
-  lsr
-  sta t1
-  tya
-  and #3
-  asl
-  asl
-  asl
-  ora t1
-  ora #$80
-  sta colvp,x
-  sta p+1
-  lda colvb,x
-  sta $5114
-  lda colvt,x
-  sta $5115
-  lda colvl,x
-  ora #15
-  tay
-  lda (p),y
-  sta coln,x
-  lda p+1
-  ora #$20
-  sta p+1
-  lda (p),y
-  sta colm,x
-  lda #B_RL
-  sta $5114
-  lda #B_RH
-  sta $5115
-  lda #B_LR                     ; compressao horizontal = z / (f |r|)
-  sta $5116
-  ldy ai
-  lda lv
-  eor #$ff
-  clc
-  adc (pl),y
-  tay
-  bcs :+
-  lda dtab,y
-  bcc @d1
-: lda dtab+256,y
-@d1:
-  sta q+1
-  and #$1f
-  sta cold,x
-  lda #B_U
-  sta $5116
-  ldy colru,x
-  lda (q),y
-  sta colu,x
-  lda colax,x
-  bne :+
-  lda colv,x                    ; faces leste/oeste: bits 3-4
-  asl
-  asl
-  asl
-  jmp @palm
-: lda colv,x
-  lsr
-  ror
-  ror
-@palm:
-  and #$c0
-  sta colpal,x
-@next:
-  inx
-  cpx #32
-  beq :+
-  jmp @col
-: rts
-
-; borda do predio contra o ceu, com precisao de pixel: k = px do centro da coluna ate' a quina
-edges:
-  ldx #0
-@col:
-  lda colsky,x
-  beq :+
-  jmp @next
-: cpx #31
-  beq @left
-  lda colsky+1,x
-  beq @left
-  lda colru,x
-  eor #$ff
-  jsr edgek
-  bcs :+
-  adc #CUT0+4                   ; k < 4: corta esta coluna
-  sta colu,x
-  bne @left
-: beq @left
-  sbc #4                        ; k > 4: a parede invade a coluna vizinha
-  cmp #8
-  bcc :+
-  lda #7
-  clc
-: adc #CUT0
-  pha
-  txa
-  tay
+  beq :++
+: lsr
+  ror t1
   iny
-  jsr copycol
-  pla
-  sta colu,y
-@left:
-  cpx #0
-  beq @next
-  lda colsky-1,x
-  beq @next
-  lda colru,x
-  jsr edgek
+  cmp #0
+  bne :-
+: lda m34,y
+  ldy t1
+  sta t1
+  lda loga,y
+  sec
+  sbc t1
   bcs :+
-  sta t0
-  lda #CUT0+11
-  sec
-  sbc t0
-  sta colu,x
-  bne @next
-: beq @next
-  sbc #4
-  cmp #8
-  bcc :+
-  lda #7
-: sta t0
-  lda #CUT0+15
-  sec
-  sbc t0
-  pha
-  txa
-  tay
-  dey
-  jsr copycol
-  pla
-  sta colu,y
-@next:
-  inx
-  cpx #32
-  beq :+
-  jmp @col
+  lda #0
 : rts
-edgek:                          ; A = distancia (1/256 celula) -> A = min(k, 15), comparado com 4
-  sta MULA
-  ldy cold,x
-  lda invd,y
-  sta MULB
-  lda MULB
-  beq :+
-  lda #15
-  bne :++
-: lda MULA
-  lsr
-  lsr
-  lsr
-  lsr
-: cmp #4
-  rts
-copycol:                        ; coluna X -> Y (menos colu)
-  .repeat 9, I
-  lda .ident(.concat("cc", .string(I))),x
-  sta .ident(.concat("cc", .string(I))),y
+m34: .repeat 9, I
+  .byte <(I*OIT)
   .endrepeat
-  lda #1
-  sta colw,y
-  rts
-cc0 = colpal
-cc1 = colvb
-cc2 = colvt
-cc3 = colvp
-cc4 = colvl
-cc5 = colpb
-cc6 = colpt
-cc7 = coln
-cc8 = colm
 
 ; ---------------------------------------------------------------------- chao ---
 ; Passo 1, por eixo: coordenada do chao (24 bits, somada tile a tile) -> tipo de celula + classe
@@ -4103,7 +5126,12 @@ nh: .repeat 8, I
   .endif
 .endmacro
   hot pal_, pah_, "hxp", "hxn", "hyp", "hyn"
-  hot cfl, cfh, "hca", "hcb"
+cfl: .repeat 8, I
+  .byte <(.ident(.concat("hca", .string(I)))-1)
+  .endrepeat
+cfh: .repeat 8, I
+  .byte >(.ident(.concat("hca", .string(I)))-1)
+  .endrepeat
 ; Um eixo do chao, 32 tiles.  C = 0 (passo positivo) ou 1 (negativo) na entrada de cada tile; typ so' e' relido quando fh muda.
 .macro axloop pre, dest, neg, strip
 .repeat 32, I
@@ -4187,12 +5215,11 @@ fixneg:
   rts
 .segment "HOTB"                 ; espaco livre dos bancos 0 e 1 da PRG-RAM
   cbloop "hca", 0
-  cbloop "hcb", 1
 .segment "FIXED"
 hotinit:                        ; copia os lacos para a PRG-RAM
   lda #WHOT
   sta $5113
-  lda #122 | $80
+  lda #B_H
   sta $5114
   lda #>__HOTA_LOAD__
   sta p+1
@@ -4228,7 +5255,7 @@ hotcopy:
 .import __HOTA_LOAD__, __HOTA_RUN__, __HOTA_SIZE__, __HOTB_LOAD__, __HOTB_RUN__, __HOTB_SIZE__
 axisrun:                        ; X = 0: x/angle, 3: y/angv.  Prepara P e DP e corre os tiles
   ldy row
-  lda pbk,y
+  lda #B_P
   sta $5114
   lda ppg,y
   sta p+1
@@ -4356,7 +5383,7 @@ floor:
   adc #32
   and #64
   sta fsw
-  lda #14
+  lda #3                        ; so' as 4 linhas junto do horizonte: as outras sao retas (chaol)
   sta row
 floorrow:                       ; colunas em que a parede nao chega nesta linha
   lda row
@@ -4435,10 +5462,7 @@ combine:
   ror
   ror
   tax
-  tya                           ; linhas 8-14: segunda copia do laco
-  and #8
-  ora grp
-  tay
+  ldy grp
   lda cfh,y
   pha
   lda cfl,y
@@ -4467,10 +5491,11 @@ walltile:
   sta $5115
   lda colvl,x
   sta pl
-  sta ph
   lda colvp,x
   sta pl+1
-  ora #$20
+  lda colul,x
+  sta ph
+  lda colup,x
   sta ph+1
   ldy coln,x
   lda ajh,y
@@ -4540,7 +5565,7 @@ wa0:
   pha
   lda djl,y
   pha
-  ldy colu,x
+  ldy coluu,x
   rts
 .repeat 15, I
 .ident(.concat("wb", .string(15-I))):

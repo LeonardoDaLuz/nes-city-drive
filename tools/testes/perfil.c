@@ -19,7 +19,7 @@ static void nz(u8 v){N=v>>7;Z=!v;} static void adc(u8 v){int t=A+v+C;V=(~(A^v)&(
 static char *nm[65536]; static u16 lo[65536];
 static u16 L(const char*n){for(int i=0;i<65536;i++)if(nm[i]&&!strcmp(nm[i],n))return i; for(int i=0;i<65536;i++){char*p=nm[i];if(p&&strstr(p,n)){size_t k=strlen(n);char*q=strstr(p,n);if((q==p||q[-1]=='|')&&(q[k]==0||q[k]=='|'))return i;}} fprintf(stderr,"sem rotulo %s\n",n);exit(1);}
 int main(int c,char**v){ FILE*f=fopen(v[1],"rb"); fseek(f,16,0); if(fread(rom,1,1<<20,f)!=1<<20)return 1; f=fopen(v[2],"r"); unsigned a; char n[200]; while(fscanf(f,"al %x .%199s\n",&a,n)==2){ if(n[0]=='@')continue; a&=65535; if(nm[a]){char*q=malloc(strlen(nm[a])+strlen(n)+2);sprintf(q,"%s|%s",nm[a],n);nm[a]=q;} else nm[a]=strdup(n);}
- u16 ml=L("mainloop"),mle=L("rays"),fr=L("frames"),nmi=R16(0xfffa),irq=R16(0xfffe); pc=R16(0xfffc); S=255;I=1; int tv=atoi(v[3]); unsigned long long nx=29780,t2=0,ph[64]={0},pin=0,pirq=0,wait=0,ov=0; u16 pt[64];int np=0,cur=-1,in=0; int ln=-1; u8 f0=0; int nf=0,st=0; u16 ist=0;
+ u16 ml=L("mainloop"),mle=L("zlog"),fr=L("frames"),nmi=R16(0xfffa),irq=R16(0xfffe); pc=R16(0xfffc); S=255;I=1; int tv=atoi(v[3]); unsigned long long nx=29780,t2=0,ph[64]={0},pin=0,pirq=0,wait=0,ov=0; u16 pt[64];int np=0,cur=-1,in=0; int ln=-1; u8 f0=0; int nf=0,st=0; u16 ist=0;
  for(int k=0;k<tv+120;){ unsigned long long c0=cy;
   if(cy>=nx){ k++; nx+=29780+(k&1); ln=0; if(k==120){memset(flat,0,sizeof flat);memset(ph,0,sizeof ph);pin=pirq=wait=ov=0;t2=cy;nf=0;st=1;}
    if(k==60||k==119)for(int i=4;i<c;i++){ unsigned x,y; char l[80]; int o=0; if(v[i][0]=='b')pad=strtol(v[i]+2,0,16); else if(sscanf(v[i],"%79[^=+]+%d=%x",l,&o,&y)==3||(o=0,sscanf(v[i],"%79[^=]=%x",l,&y)==2))wt(L(l)+o,y); }
