@@ -1,0 +1,8 @@
+build/
+__pycache__/
+*.pyc
+*.ram
+*.sav
+*.srm
+# nucleos libretro usados nos testes (de terceiros)
+tools/testes/nucleos/
