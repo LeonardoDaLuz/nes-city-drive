@@ -37,9 +37,9 @@ def raios():
     X, Y = P(*c0); t.d.ellipse((X-5, Y-5, X+5, Y+5), fill=(255, 255, 255)); im = up(quadro(POSE), 3).copy(); im[:, ::24] = im[:, ::24]//2+np.array([128, 75, 20])//1
     for i in (0, 1): t.d.rectangle((10, 0, 11, 1), fill=BG)
     mask = Image.new('RGB', (n*k+20, 764), BG); m = t.im.crop((10, 44, 10+n*k, 44+n*k)); t.im.paste(mask, (0, 0)); t.im.paste(m, (10, 44))
-    t.img(im, n*k+30, 44); t.txt(10, 12, 'Mapa: 1 raio por coluna de tiles (32)', 17, b=True); t.txt(n*k+30, 12, 'Tela: cada raio decide uma coluna de 8 pixels', 17, b=True)
+    t.img(im, n*k+30, 44); t.txt(10, 12, 'Map: 1 ray per tile column (32)', 17, b=True); t.txt(n*k+30, 12, 'Screen: each ray decides one 8-pixel column', 17, b=True)
     y = 44+n*k+16
-    for l in ('Cada raio devolve só 4 coisas:', '  • distância → altura da parede (128 passos)', '  • ângulo da parede → inclinação (24 passos)', '  • compressão horizontal (32 passos)', '  • posição na textura (256 passos)', '', 'Com isso a CPU escolhe tiles prontos.', 'Nenhum pixel é desenhado durante o jogo.'): t.txt(12, y, l, 15, DIM if l.startswith(' ') else FG); y += 26
+    for l in ('Each ray returns only 4 things:', '  • distance → wall height (128 steps)', '  • wall angle → slope (24 steps)', '  • horizontal compression (32 steps)', '  • position in the texture (256 steps)', '', 'The CPU uses them to pick ready-made tiles.', 'No pixel is ever drawn during the game.'): t.txt(12, y, l, 15, DIM if l.startswith(' ') else FG); y += 26
     t.salva('01-raios')
 
 # ---------------------------------------------------------------- 2. a mesma fachada em varias distancias e angulos
@@ -61,20 +61,20 @@ def pedaco(h, s, cols, rows, u0, var=1):
     return im
 def fachadas():
     hs = [12, 18, 27, 40, 60, 90]; ss = [0, 5, 8, 10]; k = 2; C, R = 9, 15; w, h = C*8*k, R*8*k; t = Tela(150+len(hs)*(w+10), 84+len(ss)*(h+10))
-    t.txt(150, 10, 'A mesma fachada, montada só com tiles prontos da ROM', 18, b=True)
+    t.txt(150, 10, 'The same facade, built only from ready-made ROM tiles', 18, b=True)
     for i, H in enumerate(hs): t.txt(150+i*(w+10)+w//2, 60, f'{G.HZ/H*3.5:.0f} m', 16, a='mm')
     for j, s in enumerate(ss):
-        ang = math.degrees(math.atan(G.SMAG[s]/120*G.F)); t.txt(12, 84+j*(h+10)+h//2-12, 'de frente' if not s else f'{ang:.0f}° de lado', 16); t.txt(12, 84+j*(h+10)+h//2+10, f'inclinação {s}', 13, DIM)
+        ang = math.degrees(math.atan(G.SMAG[s]/120*G.F)); t.txt(12, 84+j*(h+10)+h//2-12, 'head-on' if not s else f'{ang:.0f}° angle', 16); t.txt(12, 84+j*(h+10)+h//2+10, f'slope {s}', 13, DIM)
         for i, H in enumerate(hs): t.img(up(pedaco(H, s, C, R, 64), k), 150+i*(w+10), 84+j*(h+10))
     t.salva('02-fachadas')
 def umtile():
     """o tile que cobre o mesmo ponto da parede (meio da janela do 1o andar)"""
     hs = np.geomspace(6, 92, 10); ss = [22, 20, 17, 14, 0, 2, 5, 8, 10]; k = 9; g = 8*k; t = Tela(150+len(hs)*(g+8), 78+len(ss)*(g+8)); w = G.W0+(G.WA+.2*(G.WB-G.WA))
-    t.txt(150, 10, 'O tile 8×8 que cobre a base da mesma janela', 18, b=True)
+    t.txt(150, 10, 'The 8×8 tile covering the base of the same window', 18, b=True)
     for i, H in enumerate(hs): t.txt(150+i*(g+8)+g//2, 56, f'{G.HZ/H*3.5:.0f} m', 15, a='mm')
     n = set()
     for j, s in enumerate(ss):
-        ang = math.degrees(math.atan(G.SMAG[s % 12]/120*G.F)); t.txt(12, 78+j*(g+8)+g//2, 'de frente' if s == 0 else f'{ang:.0f}° ' + ('esquerda' if s >= 12 else 'direita'), 15, a='lm')
+        ang = math.degrees(math.atan(G.SMAG[s % 12]/120*G.F)); t.txt(12, 78+j*(g+8)+g//2, 'head-on' if s == 0 else f'{ang:.0f}° ' + ('left' if s >= 12 else 'right'), 15, a='lm')
         for i, H in enumerate(hs):
             L = math.log(H/G.HMN)/G.LSTEP; d, _ = cu(L, s, 0); p = tile(int(L)>>1, s, int((w-.12)*H//8), d, 64-38, 1); n.add(p.tobytes()); t.img(up(cor(p, 0), k), 150+i*(g+8), 78+j*(g+8))
     t.salva('03-um-tile'); print('  tiles diferentes na figura:', len(n), 'de', len(hs)*len(ss))
@@ -97,7 +97,7 @@ def vxu():
         if all(abs(w[1]-e[1]) > 3 for e in ex): ex.append(w)
         if len(ex) == 4: break
     T = Tela(60+3*(g+70)+30, 74+len(ex)*(g+18)); X = [20, 20+g+70, 20+2*(g+70)]
-    for x, s, s2 in zip(X, ('código V', 'código U', 'tile da ROM'), ('altura, inclinação, linha', 'compressão, textura', '[V][U] → número')): T.txt(x, 12, s, 17, b=True); T.txt(x, 38, s2, 12, DIM)
+    for x, s, s2 in zip(X, ('V code', 'U code', 'ROM tile'), ('height, slope, row', 'compression, texture', '[V][U] → number')): T.txt(x, 12, s, 17, b=True); T.txt(x, 38, s2, 12, DIM)
     for j, (_, x, t, c, q) in enumerate(ex):
         y = 66+j*(g+18); v = G.vup((c['L'] >> 1)*2+1, c['s'], t, c['var'])[0]; u = G.umask([c['d']], [c['u']])[0]
         T.img(up(np.array([[VC[int(z)] for z in r] for r in v]), k), X[0], y); T.img(up(np.array([[UC[int(z)] for z in u[0]]]*8), k), X[1], y); T.img(up(cor(q, c['pal']), k), X[2], y)
@@ -107,12 +107,12 @@ def vxu():
 # ---------------------------------------------------------------- 4. dicionario
 def dicionario():
     t = Tela(2*1024+30, 1024+50)
-    for i, (b, n) in enumerate(((G.BOOK[0], f"Livro de cima: {len(o['wu'])} tiles de fachada, telhado e céu"), (G.BOOK[1], f"Livro de baixo: {len(o['wl'])} de vitrine + {len(o['tf'])} de chão"))):
+    for i, (b, n) in enumerate(((G.BOOK[0], f"Upper book: {len(o['wu'])} facade, roof and sky tiles"), (G.BOOK[1], f"Lower book: {len(o['wl'])} storefront + {len(o['tf'])} ground tiles"))):
         p = np.full(16384, 1); sp = G.TP[2] if i == 0 else np.concatenate([G.TP[0], G.TP[1]]); p[:len(sp)] = np.where(np.asarray(sp) == 3, 3, 1); c = RGB[np.array(G.PAL)[p[:, None, None]*4+b]]
         t.img(c.reshape(128, 128, 8, 8, 3).transpose(0, 2, 1, 3, 4).reshape(1024, 1024, 3), 10+i*1034, 44); t.txt(10+i*1034, 10, n, 20, b=True)
     t.salva('05-dicionario')
     t = Tela(2*(24*8*3)+30, 12*8*3+50)
-    for i, (l, n, r) in enumerate(((o['wu'], 'Fachada (ampliado)', 40), (o['tf'], 'Chão (ampliado)', 41))):
+    for i, (l, n, r) in enumerate(((o['wu'], 'Facade (enlarged)', 40), (o['tf'], 'Ground (enlarged)', 41))):
         g = np.random.default_rng(r).choice(len(l), 24*12, False); t.txt(10+i*586, 12, n, 17, b=True)
         m = np.zeros((12*8, 24*8, 3), np.uint8)
         for a, q in enumerate(sorted(g)): y, x = divmod(a, 24); m[y*8:y*8+8, x*8:x*8+8] = cor(l[q], 1) if i == 0 else RGB[np.array(G.PAL)[(3 if not (l[q] == 2).any() else 1)*4+G.encode(l[q][None], np.array([not (l[q] == 2).any()]))[0]]]
@@ -146,7 +146,7 @@ def exato(px, py, a):
     return im
 def comparar():
     A, B = exato(*POSE), G.render(o, *POSE); k = 2; t = Tela(3*(512+10)+10, 480+50); D = np.where((A != B)[..., None], np.array([255, 60, 60]), RGB[B]//4)
-    for i, (m, n) in enumerate(((RGB[A], 'Raio por pixel, sem arredondar (PC)'), (RGB[B], 'Tiles prontos (ROM)'), (D, f'Pixels diferentes: {100*(A != B).mean():.1f}%'))): t.img(up(m, k), 10+i*522, 42); t.txt(10+i*522, 12, n, 17, b=True)
+    for i, (m, n) in enumerate(((RGB[A], 'One ray per pixel, no rounding (PC)'), (RGB[B], 'Ready-made tiles (ROM)'), (D, f'Different pixels: {100*(A != B).mean():.1f}%'))): t.img(up(m, k), 10+i*522, 42); t.txt(10+i*522, 12, n, 17, b=True)
     t.salva('07-exato-x-rom'); ps = G.poses(60, 991); e = [100*(exato(*p) != G.render(o, *p)).mean() for p in ps]; print('  60 posicoes sorteadas: diferenca media %.1f%%, mediana %.1f%%, pior %.1f%%' % (np.mean(e), np.median(e), max(e)))
 
 # ---------------------------------------------------------------- 6. chao
@@ -156,14 +156,14 @@ def chao():
     m = lambda t: t.transpose(0, 2, 1, 3, *range(4, t.ndim)).reshape(120, 256, *t.shape[4:])
     im = [zc[m(o['fb'][gr, 0, A])], zc[m(o['fb'][gr, 1, B])]]; q = o['tf'][o['pf'][gr, A, B]]; yel = (q == 2).any((2, 3)); g = G.encode(q.reshape(-1, 8, 8), ~yel.ravel()).reshape(q.shape); im.append(RGB[np.array(G.PAL)[np.where(yel, 1, 3)[..., None, None]*4+g].transpose(0, 2, 1, 3).reshape(120, 256)])
     t = Tela(3*522+10, 240+76)
-    for i, (a, n, s) in enumerate(zip(im, ('Código do 1º eixo', 'Código do 2º eixo', 'Tile final [código 1][código 2]'), ('faixas de uma rua (coordenada '+('y' if h else 'x')+')', 'faixas da rua que cruza (coordenada '+('x' if h else 'y')+')', f"escolhido entre {len(o['tf'])} tiles de chão"))): t.txt(10+i*522, 10, n, 17, b=True); t.txt(10+i*522, 36, s, 14, DIM); t.img(up(a, 2), 10+i*522, 64)
+    for i, (a, n, s) in enumerate(zip(im, ('Code for axis 1', 'Code for axis 2', 'Final tile [code 1][code 2]'), ('bands of one street ('+('y' if h else 'x')+' coordinate)', 'bands of the crossing street ('+('x' if h else 'y')+' coordinate)', f"picked from {len(o['tf'])} ground tiles"))): t.txt(10+i*522, 10, n, 17, b=True); t.txt(10+i*522, 36, s, 14, DIM); t.img(up(a, 2), 10+i*522, 64)
     t.salva('08-chao')
 
 # ---------------------------------------------------------------- 7. livros e paletas por tile
 def livros():
     p = POSE; tl, pl = G.frame_tiles(o, *p); im = up(quadro(p), 2).astype(float); im[:240] = im[:240]*.72+np.array([40, 60, 110])*.28; im[240:] = im[240:]*.72+np.array([110, 60, 30])*.28; im[238:242] = (255, 255, 80); im[::16] *= .8; im[:, ::16] *= .8
     pc = np.array([RGB[0x16], RGB[0x27], RGB[0x07], RGB[0x21]]); m = up(pc[pl], 16).copy(); m[::16] = m[::16]//2; m[:, ::16] = m[:, ::16]//2; t = Tela(2*522+10, 480+50)
-    t.txt(10, 12, 'Dois livros de 16384 tiles, trocados no meio da tela', 17, b=True); t.txt(532, 12, 'Paleta de cada tile (ExRAM do MMC5)', 17, b=True); t.img(im, 10, 42); t.img(m, 532, 42); t.salva('09-livros-e-paletas')
+    t.txt(10, 12, 'Two books of 16384 tiles, swapped mid-screen', 17, b=True); t.txt(532, 12, 'Palette of each tile (MMC5 ExRAM)', 17, b=True); t.img(im, 10, 42); t.img(m, 532, 42); t.salva('09-livros-e-paletas')
 
 # ---------------------------------------------------------------- 8. sprites
 def sprites():
@@ -172,14 +172,14 @@ def sprites():
         im = np.full((240, 256), -1); objetos.paint(im, OB, v, 128, False, spal, var); return im[:, 128-w//2:128+w//2]
     for z in zs:
         r = [vista(OB['car'][z*9+a], cw) for a in range(9)]; ys = np.nonzero(np.any([(q >= 0).any(1) for q in r], 0))[0]; rows.append((z, [q[ys[0]:ys[-1]+1] for q in r]))
-    H = sum(len(r[0])+10 for _, r in rows); t = Tela(90+9*cw, 76+H); t.txt(10, 10, 'Carro: 9 ângulos × 12 distâncias (aqui 7), o resto é espelho', 18, b=True)
+    H = sum(len(r[0])+10 for _, r in rows); t = Tela(90+9*cw, 76+H); t.txt(10, 10, 'Car: 9 angles × 12 distances (7 shown), the rest is mirrored', 18, b=True)
     for a in range(9): t.txt(90+a*cw+cw//2, 56, f'{a*22.5:g}°', 15, a='mm')
     y = 74
     for z, r in rows:
         t.txt(10, y+len(r[0])//2, f'{objetos.ZCAR[z]*3.5:.0f} m', 15, a='lm')
         for a, q in enumerate(r): t.img(np.where((q >= 0)[..., None], RGB[np.maximum(q, 0)], np.array([96, 98, 104])), 90+a*cw, y)
         y += len(r[0])+10
-    t.salva('10-carro'); s2 = list(sp); s2[9:12] = objetos.FOOTPAL; w = 60; k = 2; n = (objetos.NPH+1)*objetos.MYAW; z = 6; t = Tela(110+7*(w*k+4), 60+5*0+0+5*190); t.txt(10, 10, 'Personagem: 5 ângulos × (parado + 6 fases da corrida) × 10 distâncias', 18, b=True); y = 50
+    t.salva('10-carro'); s2 = list(sp); s2[9:12] = objetos.FOOTPAL; w = 60; k = 2; n = (objetos.NPH+1)*objetos.MYAW; z = 6; t = Tela(110+7*(w*k+4), 60+5*0+0+5*190); t.txt(10, 10, 'Character: 5 angles × (standing + 6 running phases) × 10 distances', 18, b=True); y = 50
     for a in range(5):
         r = [vista(OB['man'][z*n+(f*objetos.MYAW)+a], w, 0, s2) for f in range(7)]; ys = np.nonzero(np.any([(q >= 0).any(1) for q in r], 0))[0]; t.txt(10, y+70, f'{a*45}°', 16)
         for f, q in enumerate(r): q = q[ys[0]:ys[-1]+1]; t.img(up(np.where((q >= 0)[..., None], RGB[np.maximum(q, 0)], np.array([120, 122, 128])), k), 110+f*(w*k+4), y)
